@@ -21,7 +21,9 @@ typedef struct {
 typedef struct {
     GtkApplication *application;
     GtkWidget *window, *device, *probe, *scale, *run, *stop, *scan, *save;
-    GtkWidget *status, *metrics, *plot, *save_feedback, *trigger, *edge, *rate, *timebase, *position, *rate_hint, *vertical, *clip, *range_hint, *stabilize;
+    GtkWidget *status, *metrics, *plot, *save_feedback, *trigger, *edge, *rate, *timebase, *position, *rate_hint, *vertical, *clip, *range_hint, *stabilize, *mode;
+    gint requested_mode; /* 0 auto, 1 normal, 2 single */
+    double cursor[2];    /* plot fraction, negative = off */
     mso19_info devices[MAX_DEVICES], active;
     unsigned device_count;
     GThread *thread;
@@ -292,11 +294,18 @@ static gpointer acquisition_worker(gpointer data)
             g_printerr("Trigger check: frame %" G_GUINT64_FORMAT " rate=%u hardware=%s wanted=%s @%u; matching=%s opposite=%s\n",
                        count,rate,f.forced?"forced":"normal",falling?"falling":"rising",threshold,same,other);
         }
+        int mode = g_atomic_int_get(&a->requested_mode);
+        if (mode && f.forced) { /* Normal/Single: show only real triggers. */
+            worker_state(a, TRUE, "Waiting for trigger");
+            continue;
+        }
         double seconds = (g_get_monotonic_time()-start)/1000000.0;
         f.fps = seconds > 0 ? count/seconds : 0.0;
         g_mutex_lock(&a->mutex);
         a->shared = f;
         g_mutex_unlock(&a->mutex);
+        if (mode == 2) break;
+        if (mode) worker_state(a, TRUE, "Acquiring");
     }
     mso19_close(&d);
     worker_state(a, FALSE, "Stopped");
@@ -618,6 +627,25 @@ static void line(cairo_t *cr, double x1, double y1, double x2, double y2)
     cairo_stroke(cr);
 }
 
+static void mode_changed(GObject *object, GParamSpec *pspec, gpointer data)
+{
+    (void)pspec;
+    App *a = data;
+    g_atomic_int_set(&a->requested_mode,(gint)gtk_drop_down_get_selected(GTK_DROP_DOWN(object)));
+}
+
+/* Left click places cursor A, right click B, middle click clears. */
+static void plot_clicked(GtkGestureClick *g, int n, double px, double py, gpointer data)
+{
+    (void)n; (void)py;
+    App *a = data;
+    double w = gtk_widget_get_width(a->plot)-104.0, frac=(px-82.0)/w;
+    guint button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g));
+    if (button==2) a->cursor[0]=a->cursor[1]=-1;
+    else if (w>0 && frac>=0 && frac<=1) a->cursor[button==3]=frac;
+    gtk_widget_queue_draw(a->plot);
+}
+
 static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
 {
     (void)area;
@@ -777,6 +805,36 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
         cairo_stroke(cr);
     }
     cairo_restore(cr);
+    double t[2]={0,0}, volts[2]={0,0};
+    int have[2]={0,0};
+    for (int i=0;i<2;i++) {
+        if (a->cursor[i]<0) continue;
+        double xx=x+w*a->cursor[i];
+        t[i]=view.start_us+a->cursor[i]*view.span_us;
+        long j=(long)(t[i]*shown_rate/1000000.0+0.5);
+        if (j>=0 && j<(long)MSO19_SAMPLES) {
+            have[i]=1;
+            volts[i]=waveform_voltage(a->visible.samples[j].analog_raw,a->visible_vbit,record_probe(a));
+        }
+        rgb(cr,i?.55:.95,i?.70:.55,i?1.0:.85);
+        line(cr,xx,top,xx,digital_top+lane*8);
+        plot_text(cr,xx+3,top+24+14*i,i?"B":"A");
+    }
+    if (a->cursor[0]>=0 && a->cursor[1]>=0) {
+        char c[128];
+        double dt=t[1]-t[0];
+        rgb(cr,.9,.9,.9);
+        g_snprintf(c,sizeof c,"dt %.4f ms",dt/1000.0);
+        if (dt>1e-9 || dt<-1e-9) {
+            size_t len=strlen(c);
+            g_snprintf(c+len,sizeof c-len,"  1/dt %.1f Hz",1e6/(dt<0?-dt:dt));
+        }
+        if (have[0] && have[1]) {
+            size_t len=strlen(c);
+            g_snprintf(c+len,sizeof c-len,"  dV %+.3f V",volts[1]-volts[0]);
+        }
+        plot_text(cr,x+230,20,c);
+    }
 }
 
 static void save_clicked(GtkButton *button, gpointer data)
@@ -925,6 +983,11 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_check_button_set_active(GTK_CHECK_BUTTON(a->stabilize),a->settings.stabilize);
     gtk_widget_set_tooltip_text(a->stabilize,"Verify and align both traces to the selected edge; Auto uses extra record margin to prevent flashing ends");
     gtk_box_append(GTK_BOX(trigger_row),a->stabilize);
+    const char *modes[]={"Auto","Normal","Single",NULL};
+    a->mode=gtk_drop_down_new_from_strings(modes);
+    gtk_widget_set_tooltip_text(a->mode,"Trigger mode. Normal and Single hide auto-forced captures");
+    gtk_box_append(GTK_BOX(trigger_row),a->mode);
+    g_signal_connect(a->mode,"notify::selected",G_CALLBACK(mode_changed),a);
     a->rate_hint=small_label("");
     gtk_widget_set_hexpand(a->rate_hint,TRUE);
     gtk_label_set_xalign(GTK_LABEL(a->rate_hint),1);
@@ -973,6 +1036,11 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_widget_set_hexpand(a->plot,TRUE);
     gtk_widget_set_vexpand(a->plot,TRUE);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(a->plot),draw_plot,a,NULL);
+    a->cursor[0]=a->cursor[1]=-1;
+    GtkGesture *click=gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click),0);
+    g_signal_connect(click,"pressed",G_CALLBACK(plot_clicked),a);
+    gtk_widget_add_controller(a->plot,GTK_EVENT_CONTROLLER(click));
     gtk_box_append(GTK_BOX(outer),a->plot);
     a->status=gtk_label_new("Scanning...");
     gtk_label_set_xalign(GTK_LABEL(a->status),0);

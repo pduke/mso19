@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MSO19_VERSION "0.3.0"
+#define MSO19_VERSION "0.3.1"
 #define MSO19_SAMPLES 1024u
 /* Bench-checked on model 6/rev 0. Other supported rates are provisional. */
 #define MSO19_DEFAULT_RATE 500000u
