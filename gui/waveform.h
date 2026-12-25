@@ -43,4 +43,7 @@ waveform_view waveform_align_view(waveform_view view, unsigned sample_rate,
                                   waveform_edge edge);
 void waveform_measure(const mso19_sample samples[MSO19_SAMPLES],
                       unsigned vbit_raw, unsigned probe, waveform_stats *stats);
+/* 1 if at least one full period was found. */
+int waveform_frequency(const mso19_sample samples[MSO19_SAMPLES], unsigned rate,
+                       double *hz, double *duty_pct);
 #endif

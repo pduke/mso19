@@ -32,18 +32,19 @@ double waveform_axis_voltage(unsigned division, double center_volts, double volt
 
 unsigned waveform_auto_rate(double time_div_us)
 {
-    static const unsigned rates[] = {1000000, 500000, 250000, 100000, 50000, 25000, 10000};
+    /* As the vendor software does: 100 samples per division, so ten
+     * divisions use 1000 of the 1024 samples. Faster settings zoom. */
+    static const unsigned rates[] = {1000000, 500000, 200000, 100000, 50000, 20000, 10000};
     if (!(time_div_us > 0)) return MSO19_DEFAULT_RATE;
     for (size_t i = 0; i < sizeof rates / sizeof *rates; ++i)
-        if (waveform_time_us(MSO19_SAMPLES-1, rates[i]) >= time_div_us*10.0)
+        if (rates[i] * time_div_us <= 100.0e6 * 1.000001)
             return rates[i];
     return rates[sizeof rates / sizeof *rates-1];
 }
 
 unsigned waveform_auto_rate_stable(double time_div_us)
 {
-    /* Full record still means the full record, not an arbitrary crop. */
-    return waveform_auto_rate(time_div_us>0?2.0*time_div_us:time_div_us);
+    return waveform_auto_rate(time_div_us);
 }
 
 waveform_view waveform_viewport(unsigned rate, double time_div_us, double position_pct)
@@ -138,7 +139,15 @@ waveform_view waveform_align_view(waveform_view view, unsigned rate, waveform_ed
 {
     if (edge.found && rate) {
         double target=(MSO19_SAMPLES-1)/2.0;
-        view.start_us+=(edge.index-target)*1000000.0/rate;
+        double start=view.start_us+(edge.index-target)*1000000.0/rate;
+        /* A window that fits inside the record must stay inside it,
+         * or the ends of the trace blink on and off. */
+        if (view.span_us<view.record_us && waveform_view_has_data(view)) {
+            double last=view.record_us-view.span_us;
+            if (start<0) start=0;
+            if (start>last) start=last;
+        }
+        view.start_us=start;
     }
     return view;
 }
@@ -167,4 +176,36 @@ void waveform_measure(const mso19_sample samples[MSO19_SAMPLES],
     s->clipped_negative = clip_neg;
     s->logic_or = (uint8_t)logic_or;
     s->logic_and = (uint8_t)logic_and;
+}
+
+int waveform_frequency(const mso19_sample samples[MSO19_SAMPLES], unsigned rate,
+                       double *hz, double *duty_pct)
+{
+    unsigned lo=1023, hi=0;
+    for (size_t i=0;i<MSO19_SAMPLES;i++) {
+        unsigned v=samples[i].analog_raw;
+        if (v<lo) lo=v;
+        if (v>hi) hi=v;
+    }
+    if (!rate || hi<lo+20) return 0; /* Too small to time reliably. */
+    unsigned mid=(lo+hi)/2, hyst=(hi-lo)/10;
+    /* ADC is inverted: a low code is a high voltage. */
+    int state=0; size_t first=0, last=0, cycles=0, high=0, pending=0;
+    for (size_t i=0;i<MSO19_SAMPLES;i++) {
+        unsigned v=samples[i].analog_raw;
+        if (v>mid+hyst) state=-1;
+        else if (v+hyst<mid) {
+            if (state<0) {
+                if (first) { cycles++; high+=pending; last=i; }
+                else first=last=i;
+                pending=0;
+            }
+            state=1;
+        }
+        if (first && state>0) pending++;
+    }
+    if (!cycles) return 0;
+    *hz=(double)cycles*rate/(double)(last-first);
+    *duty_pct=100.0*high/(double)(last-first);
+    return 1;
 }

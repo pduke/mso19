@@ -318,6 +318,12 @@ static void refresh_metrics(App *a)
     g_snprintf(buf, sizeof buf,
                "Record mean  %+.4f V    Min  %+.4f V    Max  %+.4f V    Vpp  %.4f V",
                s.mean_v, s.min_v, s.max_v, s.pp_v);
+    double hz, duty;
+    if (waveform_frequency(a->visible.samples, a->visible_rate, &hz, &duty)) {
+        size_t n=strlen(buf);
+        g_snprintf(buf+n, sizeof buf-n, "    %.1f Hz    Period %.4f ms    Duty %.1f%%",
+                   hz, 1000.0/hz, duty);
+    }
     set_label(a->metrics, buf);
     if (s.clipped_positive || s.clipped_negative) {
         char clip[96];

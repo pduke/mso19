@@ -21,15 +21,15 @@ int main(void)
     assert(waveform_auto_rate(0)==500000);
     assert(waveform_auto_rate(100)==1000000);
     assert(waveform_auto_rate(200)==500000);
-    assert(waveform_auto_rate(500)==100000);
+    assert(waveform_auto_rate(500)==200000);
     assert(waveform_auto_rate(2000)==50000);
     assert(waveform_auto_rate(10000)==10000);
     assert(waveform_auto_rate_stable(0)==500000);
     assert(waveform_auto_rate_stable(10)==1000000);
-    assert(waveform_auto_rate_stable(200)==250000);
-    assert(waveform_auto_rate_stable(500)==100000);
-    assert(waveform_auto_rate_stable(1000)==50000);
-    assert(waveform_auto_rate_stable(2000)==25000);
+    assert(waveform_auto_rate_stable(200)==500000);
+    assert(waveform_auto_rate_stable(500)==200000);
+    assert(waveform_auto_rate_stable(1000)==100000);
+    assert(waveform_auto_rate_stable(2000)==50000);
     assert(waveform_auto_rate_stable(10000)==10000);
     /* Two alternate hardware trigger phases, e.g. a 250 Hz triangle
      * at 25 kS/s. No samples lost at either display end for any pan. */
@@ -56,9 +56,16 @@ int main(void)
             assert(waveform_view_has_data(aligned));
         }
     }
+    { /* Frequency and duty on a 1 kHz square wave at 500 kS/s. */
+        mso19_sample q[MSO19_SAMPLES]={{0,0}};
+        for (unsigned i=0;i<MSO19_SAMPLES;i++) q[i].analog_raw=(i%500)<125?300:700;
+        double hz,duty;
+        assert(waveform_frequency(q,500000,&hz,&duty));
+        assert(fabs(hz-1000.0)<0.01 && fabs(duty-25.0)<0.01);
+    }
     waveform_view limited=waveform_guarded_viewport(50000,2000,0);
     assert(waveform_guarded_pan_span(limited)==0);
-    assert(!waveform_view_has_data(waveform_align_view(limited,50000,(waveform_edge){1,600})));
+    assert(waveform_view_has_data(waveform_align_view(limited,50000,(waveform_edge){1,600})));
     waveform_view full=waveform_guarded_viewport(500000,0,0);
     assert(full.span_us==2046 && full.start_us==0);
     assert(waveform_view_has_data(full));

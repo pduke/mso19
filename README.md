@@ -2,7 +2,7 @@
 
 Standalone native Linux software for the Link Instruments MSO-19 mixed-signal instrument. Independent of JAC, Wine, Sigrok and Windows.
 
-Current development release: 0.2.9. First target: MSO-19.2 (USB 3195:f190).
+Current development release: 0.3.0 (Auto rate now follows the timebase; 200 and 20 kS/s need bench checks). First target: MSO-19.2 (USB 3195:f190).
 Device discovery, calibration parsing and status were verified on a physical
 MSO-19.2 using 0.1.0. Version 0.1.1 successfully captured synchronized samples
 on the physical unit. Version 0.1.2 added a DAC override and one-line statistics. This release corrects the acquisition sequence using the vendor PiMSO19 reference after unstable repeat captures.

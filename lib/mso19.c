@@ -416,6 +416,8 @@ static int rate_clock_word(unsigned sample_rate, unsigned *clock_word)
     case 50000: *clock_word = 0x1fce; break; /* provisional */
     case 100000: *clock_word = 0x0fe6; break; /* visually checked */
     case 250000: *clock_word = 0x078e; break; /* visually checked */
+    case 20000: *clock_word = 0x4f86; break; /* vendor value, unverified */
+    case 200000: *clock_word = 0x07f2; break; /* vendor value, unverified */
     case 500000: *clock_word = 0x03c6; break; /* physically verified */
     case 1000000: *clock_word = 0x0362; break; /* visually checked */
     default: errno = EINVAL; return -1;

@@ -218,6 +218,8 @@ auto_test("switch-both",switch_clock=bytes.fromhex("40 4c 44 53 7e 49 4f 3a 26 7
 for rate, packet in [
     (100000, "40 4c 44 53 7e 49 4f 3a 26 7e"),
     (50000, "40 4c 44 53 7e 49 5f 3a 4e 7e"),
+    (200000, "40 4c 44 53 7e 49 47 3a 32 7e"),
+    (20000, "40 4c 44 53 7e 59 4f 2a 46 7e"),
     (25000, "40 4c 44 53 7e 49 3f 2a 5e 7e"),
     (10000, "40 4c 44 53 7e 29 5f 4a 4e 7e"),
 ]:
