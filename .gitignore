@@ -1,0 +1,27 @@
+*.o
+*.a
+/mso19ctl
+/tests/unit
+/tests/transport
+__pycache__/
+/mso19-*.zip
+/capture.csv
+/tests/stats
+/mso19
+/tests/waveform
+/mso19-capture-*.csv
+/mso19-vendor-main.c
+/unstable.csv
+/ref.csv
+/ground.csv
+/tests/settings
+
+# Local archives, captures and vendor software
+*.zip
+*.exe
+*.chm
+/capture*.csv
+/mso19-capture-*.csv
+win-analysis/
+upload/
+mso19-vendor-main.c

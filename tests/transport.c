@@ -1,0 +1,66 @@
+#include "mso19.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int argc, char **argv)
+{
+    if ((argc != 3 && argc != 4) || ((!strcmp(argv[2],"rate") || !strcmp(argv[2],"switch")) && argc != 4)) return 2;
+    mso19_device d = {.fd = -1};
+    if (mso19_open(&d, argv[1], 500) < 0) { perror("open"); return 2; }
+    int rc = 0;
+    if (!strcmp(argv[2], "auto") || !strcmp(argv[2], "edge") || !strcmp(argv[2], "rate") || !strcmp(argv[2], "switch") || !strcmp(argv[2], "trigger") ||
+        !strcmp(argv[2], "trigger-invalid") || !strcmp(argv[2], "switch-both")) {
+        mso19_capture_report r;
+        mso19_sample samples[MSO19_SAMPLES];
+        if (!strcmp(argv[2], "rate"))
+            rc = mso19_prepare_auto_rate(&d,344,512,0,(unsigned)strtoul(argv[3],NULL,10),&r);
+        else if (!strcmp(argv[2], "edge")) rc = mso19_prepare_auto_edge(&d,344,475,1,&r);
+        else rc = mso19_prepare_auto(&d,344,&r);
+        for (unsigned n = 0; n < 2 && !rc; n++) {
+            if (n == 1 && (!strcmp(argv[2], "switch") || !strcmp(argv[2], "switch-both"))) {
+                rc = mso19_auto_set_rate(&d,argc==4?(unsigned)strtoul(argv[3],NULL,10):100000,&r);
+                if (rc) break;
+            }
+            if (n==1 && (!strcmp(argv[2],"trigger") || !strcmp(argv[2],"switch-both"))) {
+                rc=mso19_auto_set_trigger(&d,475,1,&r);
+                if (rc) break;
+            }
+            if (n==1 && !strcmp(argv[2],"trigger-invalid")) {
+                rc=mso19_auto_set_trigger(&d,1024,0,&r);
+                if (rc) break;
+            }
+            rc = mso19_auto_capture(&d, samples, &r);
+            if (!rc) {
+                for (unsigned j = 0; j < MSO19_SAMPLES; j++) {
+                    if (samples[j].analog_raw != j || samples[j].digital != (j & 255)) {
+                        mso19_close(&d); return 3;
+                    }
+                }
+                printf("frame %u forced=%u\n", n+1, r.forced);
+            }
+        }
+    } else if (!strcmp(argv[2], "buffer") || !strcmp(argv[2], "capture")) {
+        mso19_sample samples[MSO19_SAMPLES];
+        if (!strcmp(argv[2], "capture")) {
+            mso19_capture_report r;
+            rc = mso19_capture_1mhz(&d, argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 344, samples, &r);
+        } else rc = mso19_read_capture(&d, samples);
+        if (!rc) {
+            for (unsigned j = 0; j < MSO19_SAMPLES; j++) {
+                if (samples[j].analog_raw != j || samples[j].digital != (j & 255)) {
+                    mso19_close(&d); return 3;
+                }
+            }
+            puts("capture OK");
+        }
+    } else {
+        uint8_t s;
+        rc = mso19_status(&d, &s);
+        if (!rc) printf("status %02x\n", (unsigned)s);
+    }
+    int saved = errno;
+    mso19_close(&d);
+    if (rc < 0) { printf("errno %d\n", saved); return 1; }
+    return 0;
+}

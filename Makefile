@@ -1,0 +1,42 @@
+CC ?= cc
+AR ?= ar
+CPPFLAGS += -Ilib
+CFLAGS ?= -O2 -g
+CFLAGS += -std=c11 -Wall -Wextra -Wpedantic
+.PHONY: all test gui clean
+GTK_AVAILABLE := $(shell pkg-config --exists gtk4 && echo yes)
+GTK_CFLAGS := $(shell pkg-config --cflags gtk4 2>/dev/null)
+GTK_LIBS := $(shell pkg-config --libs gtk4 2>/dev/null)
+all: mso19ctl libmso19.a
+ifeq ($(GTK_AVAILABLE),yes)
+all: mso19
+endif
+gui: mso19
+mso19: gui/main.c gui/waveform.c gui/waveform.h gui/settings.c gui/settings.h libmso19.a
+	@pkg-config --exists gtk4 || (echo "GTK4 headers required: sudo apt install libgtk-4-dev" >&2; exit 1)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(GTK_CFLAGS) $(LDFLAGS) -o $@ gui/main.c gui/waveform.c gui/settings.c libmso19.a $(GTK_LIBS) $(LDLIBS)
+tests/waveform: tests/waveform.c gui/waveform.c gui/waveform.h lib/mso19.h
+	$(CC) $(CPPFLAGS) -Igui $(CFLAGS) $(LDFLAGS) -o $@ tests/waveform.c gui/waveform.c -lm
+libmso19.a: lib/mso19.o
+	$(AR) rcs $@ $^
+lib/mso19.o: lib/mso19.c lib/mso19.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+cli/main.o: cli/main.c lib/mso19.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+mso19ctl: cli/main.o libmso19.a
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+tests/unit: tests/unit.c libmso19.a
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+tests/transport: tests/transport.c libmso19.a
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+tests/stats: tests/stats.c cli/main.c libmso19.a
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< libmso19.a $(LDLIBS)
+tests/settings: tests/settings.c gui/settings.c gui/settings.h
+	$(CC) $(CPPFLAGS) -Igui $(CFLAGS) $(LDFLAGS) -o $@ tests/settings.c gui/settings.c
+test: all tests/unit tests/transport tests/stats tests/waveform tests/settings
+	./tests/unit
+	./tests/waveform
+	./tests/settings
+	python3 tests/pty_test.py
+clean:
+	rm -f lib/*.o cli/*.o mso19ctl mso19 libmso19.a tests/unit tests/transport tests/stats tests/waveform tests/settings

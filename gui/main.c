@@ -1,0 +1,1022 @@
+#include <gtk/gtk.h>
+#include <math.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include "mso19.h"
+#include "waveform.h"
+#include "settings.h"
+
+#define MAX_DEVICES 16u
+
+typedef struct {
+    mso19_sample samples[MSO19_SAMPLES];
+    guint64 sequence;
+    unsigned sample_rate, trigger_word;
+    double fps;
+    gboolean forced;
+    waveform_edge matching_edge, opposite_edge;
+} Frame;
+
+typedef struct {
+    GtkApplication *application;
+    GtkWidget *window, *device, *probe, *scale, *run, *stop, *scan, *save;
+    GtkWidget *status, *metrics, *plot, *save_feedback, *trigger, *edge, *rate, *timebase, *position, *rate_hint, *vertical, *clip, *range_hint, *stabilize;
+    mso19_info devices[MAX_DEVICES], active;
+    unsigned device_count;
+    GThread *thread;
+    GMutex mutex;
+    gint stop_requested, requested_rate, requested_trigger;
+    gboolean working;
+    char worker_message[256];
+    Frame shared, visible;
+    unsigned visible_vbit, visible_rate, active_rate, visible_probe, initial_trigger;
+    guint tick, settings_timer;
+    scope_settings settings;
+    char *settings_path;
+    gboolean restoring, scanning;
+    gboolean draw_reported, draw_frame_reported;
+} App;
+
+static unsigned probe_factor(App *a)
+{
+    return gtk_drop_down_get_selected(GTK_DROP_DOWN(a->probe)) == 1 ? 10u : 1u;
+}
+
+static double time_per_div(App *a)
+{
+    static const double values[] = {0, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000};
+    guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(a->timebase));
+    return i < G_N_ELEMENTS(values) ? values[i] : 200;
+}
+
+static unsigned sample_rate(App *a)
+{
+    static const unsigned rates[] = {0, 10000, 25000, 50000, 100000, 250000, 500000, 1000000};
+    guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(a->rate));
+    if (i<G_N_ELEMENTS(rates) && rates[i]) return rates[i];
+    return gtk_check_button_get_active(GTK_CHECK_BUTTON(a->stabilize))?
+           waveform_auto_rate_stable(time_per_div(a)):waveform_auto_rate(time_per_div(a));
+}
+
+/* Avoid triggering GTK measurement and layout for unchanged text. */
+static void set_label(GtkWidget *widget, const char *text)
+{
+    GtkLabel *label = GTK_LABEL(widget);
+    if (g_strcmp0(gtk_label_get_text(label), text) != 0)
+        gtk_label_set_text(label, text);
+}
+
+static gboolean stabilize_enabled(App *a)
+{
+    return gtk_check_button_get_active(GTK_CHECK_BUTTON(a->stabilize));
+}
+
+static waveform_view display_view(App *a,unsigned rate)
+{
+    double div=time_per_div(a), pos=gtk_range_get_value(GTK_RANGE(a->position));
+    return stabilize_enabled(a)?waveform_guarded_viewport(rate,div,pos):
+                                waveform_viewport(rate,div,pos);
+}
+
+static void refresh_time_controls(App *a)
+{
+    unsigned requested = sample_rate(a);
+    unsigned actual = a->visible.sequence ? a->visible_rate : (a->thread ? a->active_rate : requested);
+    double div = time_per_div(a);
+    waveform_view v = waveform_viewport(actual, div, 50);
+    gboolean pan_enabled = stabilize_enabled(a)?waveform_guarded_pan_span(v)>0.000001:
+                                               v.span_us<v.record_us;
+    if (gtk_widget_get_sensitive(a->position) != pan_enabled)
+        gtk_widget_set_sensitive(a->position, pan_enabled);
+    char msg[192];
+    if (a->thread && requested != actual)
+        g_snprintf(msg,sizeof msg,"Changing %g → %g kS/s",actual/1000.0,requested/1000.0);
+    else if (a->visible.sequence && requested != actual)
+        g_snprintf(msg,sizeof msg,"Viewing %g kS/s record; next Run %g kS/s",actual/1000.0,requested/1000.0);
+    else
+        g_snprintf(msg,sizeof msg,"%g kS/s%s • %g ms record%s",actual/1000.0,
+                   actual==500000?"":actual>=100000?" (approx.)":" (est.)",v.record_us/1000.0,
+                   stabilize_enabled(a) && v.record_us<2*v.span_us?" • limited margin":"");
+    set_label(a->rate_hint,msg);
+}
+
+static double volts_per_div(App *a)
+{
+    static const double values[] = {0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20};
+    guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(a->scale));
+    return values[i < G_N_ELEMENTS(values) ? i : 6];
+}
+
+static unsigned record_probe(App *a)
+{
+    return a->visible.sequence ? a->visible_probe : probe_factor(a);
+}
+
+static double vertical_center(App *a)
+{
+    return gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->vertical));
+}
+
+/* Save controls after a short debounce, and synchronously on window close. */
+static int centivolts(double volts)
+{
+    return (int)(volts*100.0+(volts>=0?0.5:-0.5));
+}
+
+static gboolean save_settings_now(gpointer data)
+{
+    App *a=data;
+    a->settings_timer=0;
+    if (!a->window || !a->settings_path || a->restoring) return G_SOURCE_REMOVE;
+    scope_settings *s=&a->settings;
+    s->probe=(int)gtk_drop_down_get_selected(GTK_DROP_DOWN(a->probe));
+    s->scale=(int)gtk_drop_down_get_selected(GTK_DROP_DOWN(a->scale));
+    s->edge=(int)gtk_drop_down_get_selected(GTK_DROP_DOWN(a->edge));
+    s->timebase=(int)gtk_drop_down_get_selected(GTK_DROP_DOWN(a->timebase));
+    s->rate=(int)gtk_drop_down_get_selected(GTK_DROP_DOWN(a->rate));
+    s->trigger_cv=centivolts(gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger)));
+    s->center_cv=centivolts(vertical_center(a));
+    s->position=(int)gtk_range_get_value(GTK_RANGE(a->position));
+    s->stabilize=gtk_check_button_get_active(GTK_CHECK_BUTTON(a->stabilize));
+    s->maximized=gtk_window_is_maximized(GTK_WINDOW(a->window));
+    int w=0,h=0;
+    if (s->maximized) gtk_window_get_default_size(GTK_WINDOW(a->window),&w,&h);
+    else { w=gtk_widget_get_width(a->window); h=gtk_widget_get_height(a->window); }
+    if (w>=500 && w<=10000) s->width=w;
+    if (h>=320 && h<=10000) s->height=h;
+    if (scope_settings_save(a->settings_path,s)<0)
+        g_printerr("Settings save failed: %s: %s\n",a->settings_path,g_strerror(errno));
+    return G_SOURCE_REMOVE;
+}
+
+static void queue_settings_save(App *a)
+{
+    if (a->restoring || a->scanning || !a->settings_path) return;
+    if (a->settings_timer) g_source_remove(a->settings_timer);
+    a->settings_timer=g_timeout_add(350,save_settings_now,a);
+}
+
+static void remember_device(App *a)
+{
+    guint i=gtk_drop_down_get_selected(GTK_DROP_DOWN(a->device));
+    if (i<a->device_count && a->devices[i].calibration_valid)
+        g_strlcpy(a->settings.serial,a->devices[i].usb_serial,sizeof a->settings.serial);
+}
+
+static void refresh_voltage_controls(App *a)
+{
+    unsigned i = gtk_drop_down_get_selected(GTK_DROP_DOWN(a->device));
+    unsigned cal = a->visible.sequence ? a->visible_vbit :
+                   i < a->device_count && a->devices[i].vbit_raw ? a->devices[i].vbit_raw : 42963;
+    unsigned probe = record_probe(a);
+    double lo = waveform_voltage(1023,cal,probe);
+    double hi = waveform_voltage(0,cal,probe);
+    char msg[128];
+    g_snprintf(msg,sizeof msg,"ADC %+.2f to %+.2f V (%u×)",lo,hi,probe);
+    set_label(a->range_hint,msg);
+    gtk_spin_button_set_range(GTK_SPIN_BUTTON(a->vertical),lo,hi);
+}
+
+static void worker_state(App *a, gboolean working, const char *message)
+{
+    g_mutex_lock(&a->mutex);
+    a->working = working;
+    g_strlcpy(a->worker_message, message, sizeof a->worker_message);
+    g_mutex_unlock(&a->mutex);
+}
+
+/* The programmed trigger position is 503; the exact hardware pipeline
+ * delay is not yet characterized at every clock setting. Report distances
+ * rather than assuming a hardware trigger is a particular crossing. */
+static gboolean opposite_closer(const Frame *f)
+{
+    double m=f->matching_edge.index-503.0, o=f->opposite_edge.index-503.0;
+    if (m<0) m=-m;
+    if (o<0) o=-o;
+    return f->opposite_edge.found && (!f->matching_edge.found || o<m);
+}
+
+static gpointer acquisition_worker(gpointer data)
+{
+    App *a = data;
+    mso19_device d = {.fd = -1};
+    mso19_capture_report report = {0};
+    char message[256];
+    unsigned rate = a->active_rate; /* Worker-owned actual clock setting. */
+    unsigned trigger = a->initial_trigger;
+    g_printerr("Acquisition: opening %s, %u S/s, trigger ADC %u (%s edge)\n",
+               a->active.port, a->active_rate, trigger & 1023u,
+               trigger & 0x400u ? "falling" : "rising");
+    if (mso19_open(&d, a->active.port, 2000) < 0) {
+        g_snprintf(message, sizeof message, "Open failed: %s", g_strerror(errno));
+        g_printerr("%s\n",message);
+        worker_state(a, FALSE, message);
+        return NULL;
+    }
+    if (mso19_prepare_auto_rate(&d, a->active.dac_offset, trigger & 1023u, (trigger >> 10) & 1u, rate, &report) < 0) {
+        g_snprintf(message, sizeof message, "%s: %s",
+                   report.stage ? report.stage : "Setup", g_strerror(errno));
+        if (report.initial_valid) g_printerr("Initial status: 0x%02X\n",(unsigned)report.initial_status);
+        if (report.reset_valid) g_printerr("Post-reset status: 0x%02X\n",(unsigned)report.reset_status);
+        mso19_close(&d);
+        g_printerr("%s\n",message);
+        worker_state(a, FALSE, message);
+        return NULL;
+    }
+    g_printerr("Acquisition: configuration complete\n");
+    worker_state(a, TRUE, "Acquiring");
+    gint64 start = g_get_monotonic_time();
+    guint64 count = 0;
+    while (!g_atomic_int_get(&a->stop_requested)) {
+        unsigned requested = (unsigned)g_atomic_int_get(&a->requested_rate);
+        if (requested != rate) {
+            g_snprintf(message,sizeof message,"Changing sample rate to %g kS/s",requested/1000.0);
+            worker_state(a, TRUE, message);
+            g_printerr("Acquisition: changing clock %u -> %u S/s\n",rate,requested);
+            if (mso19_auto_set_rate(&d,requested,&report) < 0) {
+                g_snprintf(message,sizeof message,"%s: %s — Stop/Run or power-cycle",
+                           report.stage ? report.stage : "Clock change",g_strerror(errno));
+                if (report.initial_valid) g_printerr("Clock change initial status: 0x%02X\n",(unsigned)report.initial_status);
+                if (report.polls) g_printerr("Clock change final status: 0x%02X\n",(unsigned)report.last_status);
+                g_printerr("%s\n",message);
+                mso19_close(&d);
+                worker_state(a,FALSE,message);
+                return NULL;
+            }
+            rate = requested;
+            worker_state(a,TRUE,"Acquiring");
+            g_printerr("Acquisition: clock changed to %u S/s\n",rate);
+            /* Coalesce further clicks before arming the next capture. */
+            continue;
+        }
+        unsigned requested_trigger=(unsigned)g_atomic_int_get(&a->requested_trigger);
+        if (requested_trigger != trigger) {
+            worker_state(a,TRUE,"Changing trigger");
+            if (mso19_auto_set_trigger(&d,requested_trigger & 1023u,
+                                       (requested_trigger >> 10) & 1u,&report)<0) {
+                g_snprintf(message,sizeof message,"%s: %s — Stop/Run or power-cycle",
+                           report.stage?report.stage:"Trigger change",g_strerror(errno));
+                g_printerr("%s\n",message);
+                mso19_close(&d);
+                worker_state(a,FALSE,message);
+                return NULL;
+            }
+            trigger=requested_trigger;
+            worker_state(a,TRUE,"Acquiring");
+            /* Coalesce further knob changes before arming. */
+            continue;
+        }
+        Frame f = {0};
+        f.sample_rate = rate;
+        f.trigger_word = trigger;
+        if (mso19_auto_capture(&d, f.samples, &report) < 0) {
+            g_snprintf(message, sizeof message, "%s: %s — power-cycle before retry",
+                       report.stage ? report.stage : "Acquisition", g_strerror(errno));
+            mso19_close(&d);
+            g_printerr("%s\n",message);
+            worker_state(a, FALSE, message);
+            return NULL;
+        }
+        f.sequence = ++count;
+        if (count == 1) g_printerr("Acquisition: first complete frame (%u samples)\n",(unsigned)MSO19_SAMPLES);
+        f.forced = report.forced != 0;
+        unsigned threshold=trigger&1023u;
+        int falling=(trigger>>10)&1u;
+        f.matching_edge=waveform_find_edge(f.samples,threshold,falling,3,503.0);
+        f.opposite_edge=waveform_find_edge(f.samples,threshold,!falling,3,503.0);
+        if (count==1 || count%50==0) {
+            char same[32]="none",other[32]="none";
+            if (f.matching_edge.found) g_snprintf(same,sizeof same,"%.1f",f.matching_edge.index);
+            if (f.opposite_edge.found) g_snprintf(other,sizeof other,"%.1f",f.opposite_edge.index);
+            g_printerr("Trigger check: frame %" G_GUINT64_FORMAT " rate=%u hardware=%s wanted=%s @%u; matching=%s opposite=%s\n",
+                       count,rate,f.forced?"forced":"normal",falling?"falling":"rising",threshold,same,other);
+        }
+        double seconds = (g_get_monotonic_time()-start)/1000000.0;
+        f.fps = seconds > 0 ? count/seconds : 0.0;
+        g_mutex_lock(&a->mutex);
+        a->shared = f;
+        g_mutex_unlock(&a->mutex);
+    }
+    mso19_close(&d);
+    worker_state(a, FALSE, "Stopped");
+    g_printerr("Acquisition: stopped after %" G_GUINT64_FORMAT " frames\n", count);
+    return NULL;
+}
+
+static void refresh_metrics(App *a)
+{
+    if (!a->visible.sequence) {
+        set_label(a->metrics, "No acquisition yet");
+        set_label(a->clip,"");
+        gtk_widget_set_sensitive(a->save, FALSE);
+        return;
+    }
+    waveform_stats s;
+    waveform_measure(a->visible.samples, a->visible_vbit, record_probe(a), &s);
+    char buf[256];
+    g_snprintf(buf, sizeof buf,
+               "Record mean  %+.4f V    Min  %+.4f V    Max  %+.4f V    Vpp  %.4f V",
+               s.mean_v, s.min_v, s.max_v, s.pp_v);
+    set_label(a->metrics, buf);
+    if (s.clipped_positive || s.clipped_negative) {
+        char clip[96];
+        g_snprintf(clip,sizeof clip,"ADC CLIP%s%s (%u samples)",
+                   s.clipped_positive?" +":"",s.clipped_negative?" −":"",
+                   s.clipped_positive+s.clipped_negative);
+        set_label(a->clip,clip);
+    } else set_label(a->clip,"");
+    gtk_widget_set_sensitive(a->save, TRUE);
+}
+
+static void select_device(App *a)
+{
+    guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(a->device));
+    gboolean valid = i < a->device_count &&
+        a->devices[i].calibration_valid && a->devices[i].vbit_raw &&
+        a->devices[i].dac_offset && a->devices[i].dac_offset <= 1023;
+    gtk_widget_set_sensitive(a->run, !a->thread && valid);
+}
+
+static void device_or_probe_changed(GObject *object, GParamSpec *pspec, gpointer data);
+
+static void rescan(GtkButton *button, gpointer data)
+{
+    (void)button;
+    App *a = data;
+    if (a->thread) return;
+    int n = mso19_discover(a->devices, MAX_DEVICES);
+    a->device_count = n > 0 ? MIN((unsigned)n, MAX_DEVICES) : 0;
+    g_printerr("Scan: %u matching instruments%s\n",a->device_count,n<0?" (discovery error)":"");
+    GtkStringList *model = gtk_string_list_new(NULL);
+    for (unsigned i = 0; i < a->device_count; ++i) {
+        char b[MSO19_PATH_SIZE + 64];
+        g_snprintf(b, sizeof b, "%s — S/N %06u", a->devices[i].port,
+                   a->devices[i].serial_number);
+        gtk_string_list_append(model, b);
+    }
+    if (!a->device_count) gtk_string_list_append(model, "No MSO-19 found");
+    guint selected=0;
+    for (unsigned i=0;i<a->device_count;i++)
+        if (a->settings.serial[0] && !strcmp(a->settings.serial,a->devices[i].usb_serial)) {
+            selected=i; break;
+        }
+    a->scanning=TRUE;
+    gtk_drop_down_set_model(GTK_DROP_DOWN(a->device), G_LIST_MODEL(model));
+    g_object_unref(model);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->device),selected);
+    a->scanning=FALSE;
+    if (!a->settings.serial[0]) remember_device(a);
+    device_or_probe_changed(NULL,NULL,a);
+    set_label(a->status, n < 0 ? "Discovery failed" :
+                       a->device_count ? "Ready — select Run" :
+                       "Connect the MSO-19 and select Scan");
+}
+
+static void run_clicked(GtkButton *button, gpointer data)
+{
+    (void)button;
+    App *a = data;
+    g_printerr("Run clicked\n");
+    if (a->thread) return;
+    guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(a->device));
+    if (i >= a->device_count) return;
+    mso19_info info;
+    if (mso19_identify(a->devices[i].port, &info) < 0 ||
+        !info.calibration_valid || !info.vbit_raw || !info.dac_offset ||
+        info.dac_offset > 1023 ||
+        strcmp(info.usb_serial, a->devices[i].usb_serial)) {
+        set_label(a->status, "Device changed or calibration unavailable — Scan again");
+        g_printerr("Run blocked: device changed or calibration unavailable\n");
+        return;
+    }
+    gtk_spin_button_update(GTK_SPIN_BUTTON(a->trigger));
+    unsigned raw;
+    if (waveform_trigger_raw(gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger)),
+                             info.vbit_raw, probe_factor(a), &raw) < 0) {
+        set_label(a->status, "Trigger level outside ADC range");
+        g_printerr("Run blocked: trigger level outside ADC range\n");
+        return;
+    }
+    a->initial_trigger=raw | (gtk_drop_down_get_selected(GTK_DROP_DOWN(a->edge))==1?0x400u:0u);
+    g_atomic_int_set(&a->requested_trigger,(gint)a->initial_trigger);
+    remember_device(a);
+    queue_settings_save(a);
+    a->active = info;
+    a->active_rate = sample_rate(a);
+    g_atomic_int_set(&a->requested_rate,(gint)a->active_rate);
+    a->visible_rate = a->active_rate;
+    a->visible_vbit = info.vbit_raw;
+    a->visible_probe = probe_factor(a);
+    memset(&a->visible, 0, sizeof a->visible);
+    a->draw_frame_reported = FALSE;
+    g_mutex_lock(&a->mutex);
+    memset(&a->shared, 0, sizeof a->shared);
+    g_mutex_unlock(&a->mutex);
+    g_atomic_int_set(&a->stop_requested, 0);
+    worker_state(a, TRUE, "Configuring — 2-second initial settle");
+    a->thread = g_thread_new("mso-acquisition", acquisition_worker, a);
+    gtk_widget_set_sensitive(a->run, FALSE);
+    gtk_widget_set_sensitive(a->stop, TRUE);
+    gtk_widget_set_sensitive(a->scan, FALSE);
+    gtk_widget_set_sensitive(a->device, FALSE);
+    gtk_widget_set_sensitive(a->probe, FALSE);
+    refresh_metrics(a);
+    refresh_voltage_controls(a);
+    refresh_time_controls(a);
+    gtk_widget_queue_draw(a->plot);
+}
+
+static void stop_clicked(GtkButton *button, gpointer data)
+{
+    (void)button;
+    App *a = data;
+    g_atomic_int_set(&a->stop_requested, 1);
+    gtk_widget_set_sensitive(a->stop, FALSE);
+    set_label(a->status, "Stopping after current capture...");
+}
+
+static gboolean update_ui(gpointer data)
+{
+    App *a = data;
+    if (!a->thread) return G_SOURCE_CONTINUE;
+    Frame f;
+    char state[256], message[320];
+    gboolean working;
+    g_mutex_lock(&a->mutex);
+    f = a->shared;
+    working = a->working;
+    g_strlcpy(state, a->worker_message, sizeof state);
+    g_mutex_unlock(&a->mutex);
+    if (f.sequence && f.sequence != a->visible.sequence) {
+        if (!a->visible.sequence)
+            g_printerr("Display: received first frame\n");
+        gboolean rate_changed = !a->visible.sequence || a->visible_rate != f.sample_rate;
+        a->visible = f;
+        a->visible_rate = f.sample_rate;
+        if (rate_changed) {
+            refresh_time_controls(a);
+            refresh_voltage_controls(a);
+        }
+        refresh_metrics(a);
+        gtk_widget_queue_draw(a->plot);
+    }
+    if (working && g_atomic_int_get(&a->stop_requested)) {
+        set_label(a->status, "Stopping after current capture...");
+    } else if (working && g_str_has_prefix(state,"Changing ")) {
+        set_label(a->status,state);
+    } else if (working && f.sequence) {
+        char check[112];
+        if (f.matching_edge.found) {
+            g_snprintf(check,sizeof check,"%s %s %.0f%s",
+                       gtk_check_button_get_active(GTK_CHECK_BUTTON(a->stabilize))?"Aligned":"Found",
+                       f.trigger_word&0x400u?"↓":"↑",f.matching_edge.index,
+                       opposite_closer(&f)?" (opposite nearer center)":"");
+        } else g_snprintf(check,sizeof check,"No matching edge%s",f.opposite_edge.found?" (opposite found)":"");
+        waveform_view coverage=display_view(a,f.sample_rate);
+        if (stabilize_enabled(a) && f.matching_edge.found)
+            coverage=waveform_align_view(coverage,f.sample_rate,f.matching_edge);
+        g_snprintf(message,sizeof message,"Frame %" G_GUINT64_FORMAT " • %.1f fps • %s • %s%s%s",
+                   f.sequence,f.fps,f.forced?"Auto-forced":"HW normal",check,
+                   waveform_view_has_data(coverage)?"":" • Partial record",
+                   f.trigger_word!=(unsigned)g_atomic_int_get(&a->requested_trigger)?" • Trigger pending":"");
+        set_label(a->status, message);
+    } else {
+        set_label(a->status, state);
+    }
+    if (!working) {
+        g_thread_join(a->thread);
+        a->thread = NULL;
+        gtk_widget_set_sensitive(a->stop, FALSE);
+        gtk_widget_set_sensitive(a->scan, TRUE);
+        gtk_widget_set_sensitive(a->device, TRUE);
+        gtk_widget_set_sensitive(a->probe, TRUE);
+        gtk_widget_set_sensitive(a->trigger, TRUE);
+        gtk_widget_set_sensitive(a->edge, TRUE);
+        gtk_widget_set_sensitive(a->rate, TRUE);
+        select_device(a);
+        refresh_time_controls(a);
+        gtk_widget_queue_draw(a->plot);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void device_or_probe_changed(GObject *object, GParamSpec *pspec, gpointer data)
+{
+    (void)pspec;
+    App *a = data;
+    if (a->thread || a->scanning) return;
+    if (object==G_OBJECT(a->device) && !a->restoring) remember_device(a);
+    select_device(a);
+    unsigned i = gtk_drop_down_get_selected(GTK_DROP_DOWN(a->device));
+    unsigned cal = i < a->device_count && a->devices[i].vbit_raw ?
+                   a->devices[i].vbit_raw : 42963;
+    double step = cal / 10000000.0 * probe_factor(a);
+    /* Conservative rounded limits keep typed values within ADC range. */
+    gtk_spin_button_set_range(GTK_SPIN_BUTTON(a->trigger), -510*step, 511*step);
+    gtk_spin_button_set_increments(GTK_SPIN_BUTTON(a->trigger), 0.01*probe_factor(a), 0.1*probe_factor(a));
+    refresh_metrics(a);
+    refresh_voltage_controls(a);
+    refresh_time_controls(a);
+    gtk_widget_queue_draw(a->plot);
+    queue_settings_save(a);
+}
+
+/* Timebase, sample rate and display gain do not change calibration. */
+static void display_changed(GObject *object, GParamSpec *pspec, gpointer data)
+{
+    (void)object; (void)pspec;
+    App *a = data;
+    if (a->thread)
+        g_atomic_int_set(&a->requested_rate,(gint)sample_rate(a));
+    refresh_time_controls(a);
+    gtk_widget_queue_draw(a->plot);
+    queue_settings_save(a);
+}
+
+static void vertical_changed(GtkSpinButton *spin, gpointer data)
+{
+    (void)spin;
+    App *a = data;
+    gtk_widget_queue_draw(a->plot);
+    queue_settings_save(a);
+}
+
+static void vertical_reset(GtkButton *button, gpointer data)
+{
+    (void)button;
+    App *a = data;
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->vertical),0);
+}
+
+static void position_changed(GtkRange *range, gpointer data)
+{
+    (void)range;
+    App *a = data;
+    gtk_widget_queue_draw(a->plot);
+    queue_settings_save(a);
+}
+
+static void request_trigger(App *a)
+{
+    if (a->thread) {
+        unsigned raw;
+        if (waveform_trigger_raw(gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger)),
+                                 a->active.vbit_raw,a->visible_probe,&raw)==0) {
+            unsigned word=raw | (gtk_drop_down_get_selected(GTK_DROP_DOWN(a->edge))==1?0x400u:0u);
+            g_atomic_int_set(&a->requested_trigger,(gint)word);
+        }
+    }
+    gtk_widget_queue_draw(a->plot);
+    queue_settings_save(a);
+}
+
+static void stabilize_changed(GtkCheckButton *button, gpointer data)
+{
+    (void)button;
+    App *a=data;
+    /* Auto mode may need a different physical clock to leave margin. */
+    if (a->thread) g_atomic_int_set(&a->requested_rate,(gint)sample_rate(a));
+    refresh_time_controls(a);
+    gtk_widget_queue_draw(a->plot);
+    queue_settings_save(a);
+}
+
+static void trigger_changed(GtkSpinButton *spin, gpointer data)
+{
+    (void)spin;
+    request_trigger(data);
+}
+
+static void edge_changed(GObject *object, GParamSpec *pspec, gpointer data)
+{
+    (void)object; (void)pspec;
+    request_trigger(data);
+}
+
+static void rgb(cairo_t *cr, double r, double g, double b)
+{
+    cairo_set_source_rgb(cr, r, g, b);
+}
+
+static void plot_text(cairo_t *cr, double x, double y, const char *s)
+{
+    cairo_move_to(cr, x, y);
+    cairo_show_text(cr, s);
+}
+
+static void line(cairo_t *cr, double x1, double y1, double x2, double y2)
+{
+    cairo_move_to(cr, x1, y1);
+    cairo_line_to(cr, x2, y2);
+    cairo_stroke(cr);
+}
+
+static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
+{
+    (void)area;
+    App *a = data;
+    rgb(cr, .055, .078, .10);
+    cairo_paint(cr);
+    if (!a->draw_reported) {
+        g_printerr("Display: drawing area allocated %d x %d\n",width,height);
+        a->draw_reported = TRUE;
+    }
+    if (width < 240 || height < 240) {
+        rgb(cr, .72, .81, .84);
+        cairo_set_font_size(cr, 12);
+        plot_text(cr, 8, 20, "Enlarge window");
+        return;
+    }
+    const double x = 82, right = width-22, top = 35;
+    const double w = right-x, h = (height-95)*.56;
+    const double bottom = top+h, digital_top = bottom+29;
+    const double lane = (height-digital_top-34)/8.0;
+    const double vdiv = volts_per_div(a), center = top+h/2;
+    const double zero_center = vertical_center(a);
+    char b[64];
+    cairo_select_font_face(cr,"monospace",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, 11);
+    rgb(cr,.63,.74,.78);
+    g_snprintf(b,sizeof b,"A1   %.3g V/div  •  DC",vdiv);
+    plot_text(cr,x,20,b);
+    cairo_set_line_width(cr,0.8);
+    for (int i=0;i<=10;i++) {
+        double xx=x+w*i/10.0;
+        rgb(cr,.14,.22,.25);
+        line(cr,xx,top,xx,digital_top+lane*8);
+    }
+    for (int i=0;i<=8;i++) {
+        double y=top+h*i/8.0;
+        rgb(cr,i==4?.20:.14,i==4?.30:.22,i==4?.33:.25);
+        line(cr,x,y,right,y);
+        rgb(cr,.61,.73,.77);
+        double grid_v = waveform_axis_voltage((unsigned)i,zero_center,vdiv);
+        g_snprintf(b,sizeof b,vdiv<0.05?"%+.3f V":"%+.2f V",grid_v);
+        plot_text(cr,5,y+4,b);
+    }
+    double ground_y = top+h*waveform_y_fraction(0,zero_center,vdiv);
+    if (ground_y >= top && ground_y <= bottom) {
+        rgb(cr,.33,.43,.47);
+        line(cr,x,ground_y,right,ground_y);
+        plot_text(cr,x+2,ground_y-3,"0 V");
+    }
+    for (int i=0;i<8;i++) {
+        double y=digital_top+i*lane;
+        rgb(cr,.14,.22,.25);
+        line(cr,x,y+lane,right,y+lane);
+        rgb(cr,.49,.80,.72);
+        g_snprintf(b,sizeof b,"D%d",i);
+        plot_text(cr,39,y+lane*.70,b);
+    }
+    rgb(cr,.63,.74,.78);
+    unsigned shown_rate = a->visible.sequence ? a->visible_rate : (a->thread ? a->active_rate : sample_rate(a));
+    waveform_view view=display_view(a,shown_rate);
+    gboolean aligned=a->visible.sequence && a->visible.matching_edge.found &&
+                     gtk_check_button_get_active(GTK_CHECK_BUTTON(a->stabilize));
+    double trigger_us=0.0;
+    if (aligned) {
+        view=waveform_align_view(view,shown_rate,a->visible.matching_edge);
+        trigger_us=a->visible.matching_edge.index*1000000.0/shown_rate;
+    }
+    double span_ms = view.span_us/1000.0;
+    double start_ms = (view.start_us-trigger_us)/1000.0;
+    for (int i=0;i<=5;i++) {
+        double xx=x+w*i/5.0;
+        g_snprintf(b,sizeof b,"%.3f",start_ms+span_ms*i/5.0);
+        plot_text(cr,xx-(i==5?37:0),height-11,b);
+    }
+    plot_text(cr,8,height-11,aligned?"ms rel T":"ms");
+    double div_us = view.span_us/10.0;
+    if (div_us >= 1000) g_snprintf(b,sizeof b,"%g ms/div",div_us/1000.0);
+    else g_snprintf(b,sizeof b,"%g us/div",div_us);
+    plot_text(cr,right-125,20,b);
+    if (!a->visible.sequence) {
+        rgb(cr,.72,.81,.84);
+        cairo_set_font_size(cr,14);
+        plot_text(cr,x+15,center,"Waiting for acquisition");
+        return;
+    }
+
+    if (aligned) {
+        double tx=x+w*(trigger_us-view.start_us)/view.span_us;
+        if (tx>=x && tx<=right) {
+            const double dash[]={3.0,4.0};
+            rgb(cr,.88,.56,.33);
+            cairo_set_line_width(cr,1);
+            cairo_set_dash(cr,dash,2,0);
+            line(cr,tx,top,tx,digital_top+lane*8);
+            cairo_set_dash(cr,NULL,0,0);
+            plot_text(cr,tx+3,top+12,"T");
+        }
+    }
+    const char *clip_text = gtk_label_get_text(GTK_LABEL(a->clip));
+    if (clip_text && *clip_text) {
+        rgb(cr,1.0,.42,.35);
+        cairo_set_font_size(cr,12);
+        plot_text(cr,x+190,20,"ADC CLIP");
+        cairo_set_font_size(cr,11);
+    }
+    if (!a->draw_frame_reported) {
+        g_printerr("Display: drawing first waveform (%d x %d)\n",width,height);
+        a->draw_frame_reported = TRUE;
+    }
+    /* Trigger threshold indicator, in physical probe volts. */
+    double trig_v=waveform_voltage(a->visible.trigger_word & 1023u,a->visible_vbit,record_probe(a));
+    double trig_y = top + h*waveform_y_fraction(trig_v,zero_center,vdiv);
+    if (trig_y >= top && trig_y <= bottom) {
+        const double dash[] = {5.0, 5.0};
+        rgb(cr, .91, .44, .35);
+        cairo_set_line_width(cr, 1);
+        cairo_set_dash(cr, dash, 2, 0);
+        line(cr, x, trig_y, right, trig_y);
+        cairo_set_dash(cr, NULL, 0, 0);
+        g_snprintf(b, sizeof b, "T %s %+.2f V",
+                   (a->visible.trigger_word & 0x400u)?"↓":"↑",trig_v);
+        plot_text(cr, right-100, trig_y-3, b);
+    }
+    /* All coordinates derive from actual acquired samples. No demo traces. */
+    cairo_save(cr);
+    cairo_rectangle(cr,x,top,w,h);
+    cairo_clip(cr);
+    rgb(cr,1.0,.80,.27);
+    cairo_set_line_width(cr,1.5);
+    for (unsigned j=0;j<MSO19_SAMPLES;j++) {
+        double xx=x+w*waveform_x_fraction(j,shown_rate,view);
+        double volts=waveform_voltage(a->visible.samples[j].analog_raw,
+                                      a->visible_vbit,record_probe(a));
+        double yy=top+h*waveform_y_fraction(volts,zero_center,vdiv);
+        if (j==0) cairo_move_to(cr,xx,yy);
+        else cairo_line_to(cr,xx,yy);
+    }
+    cairo_stroke(cr);
+    cairo_restore(cr);
+    cairo_save(cr);
+    cairo_rectangle(cr,x,digital_top,w,lane*8);
+    cairo_clip(cr);
+    rgb(cr,.30,.90,.68);
+    cairo_set_line_width(cr,1.4);
+    for (unsigned bit=0;bit<8;bit++) {
+        double y=digital_top+bit*lane;
+        double low=y+lane*.76, high=y+lane*.24;
+        int prev=(a->visible.samples[0].digital>>bit)&1u;
+        cairo_move_to(cr,x+w*waveform_x_fraction(0,shown_rate,view),prev?high:low);
+        for (unsigned j=1;j<MSO19_SAMPLES;j++) {
+            double xx=x+w*waveform_x_fraction(j,shown_rate,view);
+            int current=(a->visible.samples[j].digital>>bit)&1u;
+            cairo_line_to(cr,xx,prev?high:low);
+            if (current!=prev) cairo_line_to(cr,xx,current?high:low);
+            prev=current;
+        }
+        cairo_stroke(cr);
+    }
+    cairo_restore(cr);
+}
+
+static void save_clicked(GtkButton *button, gpointer data)
+{
+    (void)button;
+    App *a = data;
+    if (!a->visible.sequence) return;
+    unsigned probe = record_probe(a);
+    GString *csv = g_string_new("index,time_us_nominal,analog_raw,volts,digital_hex,D0,D1,D2,D3,D4,D5,D6,D7\n");
+    for (size_t i=0;i<MSO19_SAMPLES;i++) {
+        unsigned d=a->visible.samples[i].digital;
+        char volt[64];
+        g_ascii_formatd(volt,sizeof volt,"%.7f",
+                        waveform_voltage(a->visible.samples[i].analog_raw,a->visible_vbit,probe));
+        char time_us[32];
+        g_ascii_formatd(time_us,sizeof time_us,"%.3f",waveform_time_us(i,a->visible_rate));
+        g_string_append_printf(csv,"%zu,%s,%u,%s,0x%02X",i,time_us,
+                               (unsigned)a->visible.samples[i].analog_raw,volt,d);
+        for (unsigned bit=0;bit<8;bit++) g_string_append_printf(csv,",%u",(d>>bit)&1u);
+        g_string_append_c(csv,'\n');
+    }
+    char *name = g_strdup_printf("mso19-capture-%" G_GINT64_FORMAT ".csv",g_get_real_time());
+    GError *error = NULL;
+    char msg[256];
+    if (g_file_set_contents(name,csv->str,(gssize)csv->len,&error))
+        g_snprintf(msg,sizeof msg,"Saved %s",name);
+    else {
+        g_snprintf(msg,sizeof msg,"Save failed: %s",error?error->message:"unknown error");
+        g_clear_error(&error);
+    }
+    /* Separate feedback from the rolling acquisition status. */
+    gtk_widget_set_tooltip_text(a->save,msg);
+    gtk_label_set_text(GTK_LABEL(a->save_feedback),msg);
+    g_print("%s\n",msg);
+    g_free(name);
+    g_string_free(csv,TRUE);
+}
+
+static GtkWidget *small_label(const char *text)
+{
+    GtkWidget *l = gtk_label_new(text);
+    gtk_widget_add_css_class(l,"dim-label");
+    return l;
+}
+
+static gboolean close_requested(GtkWindow *window, gpointer data)
+{
+    (void)window;
+    App *a=data;
+    gtk_spin_button_update(GTK_SPIN_BUTTON(a->trigger));
+    gtk_spin_button_update(GTK_SPIN_BUTTON(a->vertical));
+    if (a->settings_timer) {g_source_remove(a->settings_timer); a->settings_timer=0;}
+    save_settings_now(a);
+    g_atomic_int_set(&a->stop_requested,1);
+    if (a->tick) {g_source_remove(a->tick); a->tick=0;}
+    if (a->thread) {g_thread_join(a->thread); a->thread=NULL;}
+    a->window=NULL;
+    return FALSE;
+}
+
+static void activate(GtkApplication *application, gpointer data)
+{
+    App *a=data;
+    if (a->window) {gtk_window_present(GTK_WINDOW(a->window)); return;}
+    a->application=application;
+    a->window=gtk_application_window_new(application);
+    gtk_window_set_title(GTK_WINDOW(a->window),"MSO-19 " MSO19_VERSION " — Mixed Signal Instrument");
+    a->restoring=TRUE;
+    scope_settings_defaults(&a->settings);
+    char *dir=g_build_filename(g_get_user_config_dir(),"mso19",NULL);
+    g_free(a->settings_path);
+    a->settings_path=g_build_filename(dir,"settings.conf",NULL);
+    if (g_mkdir_with_parents(dir,0700)<0)
+        g_printerr("Settings directory: %s\n",g_strerror(errno));
+    g_free(dir);
+    if (scope_settings_load(a->settings_path,&a->settings)==0)
+        g_printerr("Settings restored: %s\n",a->settings_path);
+    else if (errno!=ENOENT)
+        g_printerr("Settings load: %s; using defaults\n",g_strerror(errno));
+    gtk_window_set_default_size(GTK_WINDOW(a->window),a->settings.width,a->settings.height);
+    if (a->settings.maximized) gtk_window_maximize(GTK_WINDOW(a->window));
+    g_signal_connect(a->window,"close-request",G_CALLBACK(close_requested),a);
+    GtkWidget *outer=gtk_box_new(GTK_ORIENTATION_VERTICAL,10);
+    gtk_widget_set_margin_top(outer,12);
+    gtk_widget_set_margin_bottom(outer,12);
+    gtk_widget_set_margin_start(outer,14);
+    gtk_widget_set_margin_end(outer,14);
+    gtk_window_set_child(GTK_WINDOW(a->window),outer);
+    GtkWidget *toolbar=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    gtk_box_append(GTK_BOX(outer),toolbar);
+    const char *initial[]={"No MSO-19 found",NULL};
+    a->device=gtk_drop_down_new_from_strings(initial);
+    gtk_widget_set_hexpand(a->device,TRUE);
+    gtk_box_append(GTK_BOX(toolbar),a->device);
+    a->scan=gtk_button_new_with_label("Scan");
+    a->run=gtk_button_new_with_label("Run");
+    a->stop=gtk_button_new_with_label("Stop");
+    a->save=gtk_button_new_with_label("Save CSV");
+    gtk_widget_add_css_class(a->run,"suggested-action");
+    gtk_box_append(GTK_BOX(toolbar),a->scan);
+    gtk_box_append(GTK_BOX(toolbar),a->run);
+    gtk_box_append(GTK_BOX(toolbar),a->stop);
+    gtk_box_append(GTK_BOX(toolbar),a->save);
+    gtk_widget_set_sensitive(a->stop,FALSE);
+    gtk_widget_set_sensitive(a->save,FALSE);
+
+    GtkWidget *controls=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,10);
+    gtk_box_append(GTK_BOX(outer),controls);
+    const char *probes[]={"1×","10×",NULL};
+    const char *scales[]={"5 mV","10 mV","20 mV","50 mV","100 mV","200 mV","500 mV",
+                          "1 V","2 V","5 V","10 V","20 V",NULL};
+    a->probe=gtk_drop_down_new_from_strings(probes);
+    a->scale=gtk_drop_down_new_from_strings(scales);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->probe),(guint)a->settings.probe);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->scale),(guint)a->settings.scale);
+    gtk_box_append(GTK_BOX(controls),small_label("Probe"));
+    gtk_box_append(GTK_BOX(controls),a->probe);
+    gtk_box_append(GTK_BOX(controls),small_label("V/div"));
+    gtk_box_append(GTK_BOX(controls),a->scale);
+    gtk_box_append(GTK_BOX(controls),small_label("View center (V)"));
+    a->vertical=gtk_spin_button_new_with_range(-2.2,2.2,0.01);
+    gtk_spin_button_set_digits(GTK_SPIN_BUTTON(a->vertical),2);
+    gtk_spin_button_set_numeric(GTK_SPIN_BUTTON(a->vertical),TRUE);
+    gtk_widget_set_tooltip_text(a->vertical,"Display position only; does not change the hardware ADC range");
+    gtk_box_append(GTK_BOX(controls),a->vertical);
+    GtkWidget *zero=gtk_button_new_with_label("Zero");
+    gtk_box_append(GTK_BOX(controls),zero);
+    a->range_hint=small_label("");
+    gtk_widget_set_hexpand(a->range_hint,TRUE);
+    gtk_label_set_xalign(GTK_LABEL(a->range_hint),1);
+    gtk_label_set_ellipsize(GTK_LABEL(a->range_hint),PANGO_ELLIPSIZE_END);
+    gtk_box_append(GTK_BOX(controls),a->range_hint);
+
+    GtkWidget *trigger_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    gtk_box_append(GTK_BOX(outer),trigger_row);
+    gtk_box_append(GTK_BOX(trigger_row),small_label("Trigger level (V)"));
+    a->trigger=gtk_spin_button_new_with_range(-2.19,2.19,0.01);
+    gtk_spin_button_set_digits(GTK_SPIN_BUTTON(a->trigger),2);
+    gtk_spin_button_set_numeric(GTK_SPIN_BUTTON(a->trigger),TRUE);
+    gtk_box_append(GTK_BOX(trigger_row),a->trigger);
+    const char *edges[]={"Rising edge","Falling edge",NULL};
+    a->edge=gtk_drop_down_new_from_strings(edges);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->edge),(guint)a->settings.edge);
+    gtk_box_append(GTK_BOX(trigger_row),a->edge);
+    a->stabilize=gtk_check_button_new_with_label("Stabilize");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(a->stabilize),a->settings.stabilize);
+    gtk_widget_set_tooltip_text(a->stabilize,"Verify and align both traces to the selected edge; Auto uses extra record margin to prevent flashing ends");
+    gtk_box_append(GTK_BOX(trigger_row),a->stabilize);
+    a->rate_hint=small_label("");
+    gtk_widget_set_hexpand(a->rate_hint,TRUE);
+    gtk_label_set_xalign(GTK_LABEL(a->rate_hint),1);
+    gtk_label_set_ellipsize(GTK_LABEL(a->rate_hint),PANGO_ELLIPSIZE_END);
+    gtk_label_set_width_chars(GTK_LABEL(a->rate_hint),18);
+    gtk_box_append(GTK_BOX(trigger_row),a->rate_hint);
+
+    GtkWidget *timing=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    gtk_box_append(GTK_BOX(outer),timing);
+    const char *times[]={"Full record","10 µs/div","20 µs/div","50 µs/div","100 µs/div","200 µs/div",
+                        "500 µs/div","1 ms/div","2 ms/div","5 ms/div","10 ms/div",NULL};
+    a->timebase=gtk_drop_down_new_from_strings(times);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->timebase),(guint)a->settings.timebase);
+    gtk_box_append(GTK_BOX(timing),small_label("Time"));
+    gtk_box_append(GTK_BOX(timing),a->timebase);
+    const char *rates[]={"Auto","10 kS/s (est.)","25 kS/s (est.)","50 kS/s (est.)","100 kS/s (approx.)",
+                        "250 kS/s (approx.)","500 kS/s","1 MS/s (approx.)",NULL};
+    a->rate=gtk_drop_down_new_from_strings(rates);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->rate),(guint)a->settings.rate);
+    gtk_box_append(GTK_BOX(timing),small_label("Sample rate"));
+    gtk_box_append(GTK_BOX(timing),a->rate);
+    gtk_box_append(GTK_BOX(timing),small_label("Position"));
+    a->position=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,0,100,1);
+    gtk_range_set_value(GTK_RANGE(a->position),a->settings.position);
+    gtk_scale_set_draw_value(GTK_SCALE(a->position),FALSE);
+    gtk_widget_set_hexpand(a->position,TRUE);
+    gtk_widget_set_size_request(a->position,100,-1);
+    gtk_widget_set_tooltip_text(a->position,"Scroll through the acquired record; Stabilize reserves pre/post-trigger margin");
+    gtk_box_append(GTK_BOX(timing),a->position);
+
+    GtkWidget *measurement_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    gtk_box_append(GTK_BOX(outer),measurement_row);
+    a->metrics=gtk_label_new("No acquisition yet");
+    gtk_label_set_xalign(GTK_LABEL(a->metrics),0);
+    gtk_label_set_selectable(GTK_LABEL(a->metrics),TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(a->metrics),PANGO_ELLIPSIZE_END);
+    gtk_widget_set_hexpand(a->metrics,TRUE);
+    gtk_box_append(GTK_BOX(measurement_row),a->metrics);
+    a->clip=gtk_label_new("");
+    gtk_widget_add_css_class(a->clip,"error");
+    gtk_box_append(GTK_BOX(measurement_row),a->clip);
+    a->plot=gtk_drawing_area_new();
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(a->plot),600);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(a->plot),350);
+    gtk_widget_set_size_request(a->plot,500,320);
+    gtk_widget_set_hexpand(a->plot,TRUE);
+    gtk_widget_set_vexpand(a->plot,TRUE);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(a->plot),draw_plot,a,NULL);
+    gtk_box_append(GTK_BOX(outer),a->plot);
+    a->status=gtk_label_new("Scanning...");
+    gtk_label_set_xalign(GTK_LABEL(a->status),0);
+    gtk_label_set_ellipsize(GTK_LABEL(a->status),PANGO_ELLIPSIZE_END);
+    gtk_box_append(GTK_BOX(outer),a->status);
+    a->save_feedback=gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(a->save_feedback),0);
+    gtk_label_set_ellipsize(GTK_LABEL(a->save_feedback),PANGO_ELLIPSIZE_END);
+    gtk_box_append(GTK_BOX(outer),a->save_feedback);
+    g_signal_connect(a->scan,"clicked",G_CALLBACK(rescan),a);
+    g_signal_connect(a->run,"clicked",G_CALLBACK(run_clicked),a);
+    g_signal_connect(a->stop,"clicked",G_CALLBACK(stop_clicked),a);
+    g_signal_connect(a->save,"clicked",G_CALLBACK(save_clicked),a);
+    g_signal_connect(a->device,"notify::selected",G_CALLBACK(device_or_probe_changed),a);
+    g_signal_connect(a->probe,"notify::selected",G_CALLBACK(device_or_probe_changed),a);
+    g_signal_connect(a->scale,"notify::selected",G_CALLBACK(display_changed),a);
+    g_signal_connect(a->rate,"notify::selected",G_CALLBACK(display_changed),a);
+    g_signal_connect(a->timebase,"notify::selected",G_CALLBACK(display_changed),a);
+    g_signal_connect(a->position,"value-changed",G_CALLBACK(position_changed),a);
+    g_signal_connect(a->trigger,"value-changed",G_CALLBACK(trigger_changed),a);
+    g_signal_connect(a->edge,"notify::selected",G_CALLBACK(edge_changed),a);
+    g_signal_connect(a->stabilize,"toggled",G_CALLBACK(stabilize_changed),a);
+    g_signal_connect(a->vertical,"value-changed",G_CALLBACK(vertical_changed),a);
+    g_signal_connect(zero,"clicked",G_CALLBACK(vertical_reset),a);
+    rescan(NULL,a);
+    /* Apply physical voltage values only after probe and instrument calibration
+     * establish the legal spin-button ranges. */
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->trigger),a->settings.trigger_cv/100.0);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->vertical),a->settings.center_cv/100.0);
+    refresh_voltage_controls(a);
+    refresh_time_controls(a);
+    a->restoring=FALSE;
+    a->tick=g_timeout_add(33,update_ui,a);
+    gtk_window_present(GTK_WINDOW(a->window));
+}
+
+int main(int argc, char **argv)
+{
+    App a={0};
+    g_printerr("MSO-19 %s, GTK %u.%u.%u\n",MSO19_VERSION,
+               gtk_get_major_version(),gtk_get_minor_version(),gtk_get_micro_version());
+    g_mutex_init(&a.mutex);
+    GtkApplication *app=gtk_application_new("org.mso19.Scope",G_APPLICATION_DEFAULT_FLAGS);
+    g_signal_connect(app,"activate",G_CALLBACK(activate),&a);
+    int rc=g_application_run(G_APPLICATION(app),argc,argv);
+    if (a.tick) g_source_remove(a.tick);
+    if (a.thread) {g_atomic_int_set(&a.stop_requested,1);g_thread_join(a.thread);}
+    if (a.settings_timer) g_source_remove(a.settings_timer);
+    g_free(a.settings_path);
+    g_object_unref(app);
+    g_mutex_clear(&a.mutex);
+    return rc;
+}
