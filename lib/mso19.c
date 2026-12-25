@@ -437,7 +437,8 @@ int mso19_prepare_auto_rate(mso19_device *d, unsigned dac_offset,
     /* Inverted ADC threshold; bit 10 selects falling voltage edge.
      * Keep the same centered trigger position for these initial clock settings. */
     unsigned word = raw_threshold | (falling ? 0x400u : 0u);
-    if (configure_capture(d, dac_offset, 503, word, clock_word, r) < 0) return -1;
+    if (configure_capture(d, dac_offset,
+                          d->trigger_position ? d->trigger_position : 503, word, clock_word, r) < 0) return -1;
     const struct reg_value dc[] = {{14, 0x90}};
     r->stage = "enable DC coupling before settling";
     if (write_registers(d, dc, sizeof dc / sizeof dc[0]) < 0) return -1;

@@ -15,13 +15,15 @@ typedef struct {
     unsigned sample_rate, trigger_word;
     double fps;
     gboolean forced;
+    double position;
     waveform_edge matching_edge, opposite_edge;
 } Frame;
 
 typedef struct {
     GtkApplication *application;
     GtkWidget *window, *device, *probe, *scale, *run, *stop, *scan, *save;
-    GtkWidget *status, *metrics, *plot, *save_feedback, *trigger, *edge, *rate, *timebase, *position, *rate_hint, *vertical, *clip, *range_hint, *stabilize, *mode;
+    GtkWidget *status, *metrics, *plot, *save_feedback, *trigger, *edge, *rate, *timebase, *position, *rate_hint, *vertical, *clip, *range_hint, *stabilize, *mode, *position_before;
+    unsigned trigger_position;
     gint requested_mode; /* 0 auto, 1 normal, 2 single */
     double cursor[2];    /* plot fraction, negative = off */
     mso19_info devices[MAX_DEVICES], active;
@@ -193,7 +195,7 @@ static void worker_state(App *a, gboolean working, const char *message)
  * rather than assuming a hardware trigger is a particular crossing. */
 static gboolean opposite_closer(const Frame *f)
 {
-    double m=f->matching_edge.index-503.0, o=f->opposite_edge.index-503.0;
+    double m=f->matching_edge.index-f->position, o=f->opposite_edge.index-f->position;
     if (m<0) m=-m;
     if (o<0) o=-o;
     return f->opposite_edge.found && (!f->matching_edge.found || o<m);
@@ -216,6 +218,7 @@ static gpointer acquisition_worker(gpointer data)
         worker_state(a, FALSE, message);
         return NULL;
     }
+    d.trigger_position = a->trigger_position;
     if (mso19_prepare_auto_rate(&d, a->active.dac_offset, trigger & 1023u, (trigger >> 10) & 1u, rate, &report) < 0) {
         g_snprintf(message, sizeof message, "%s: %s",
                    report.stage ? report.stage : "Setup", g_strerror(errno));
@@ -230,6 +233,7 @@ static gpointer acquisition_worker(gpointer data)
     worker_state(a, TRUE, "Acquiring");
     gint64 start = g_get_monotonic_time();
     guint64 count = 0;
+    unsigned rejected = 0;
     while (!g_atomic_int_get(&a->stop_requested)) {
         unsigned requested = (unsigned)g_atomic_int_get(&a->requested_rate);
         if (requested != rate) {
@@ -283,10 +287,11 @@ static gpointer acquisition_worker(gpointer data)
         f.sequence = ++count;
         if (count == 1) g_printerr("Acquisition: first complete frame (%u samples)\n",(unsigned)MSO19_SAMPLES);
         f.forced = report.forced != 0;
+        f.position = a->trigger_position;
         unsigned threshold=trigger&1023u;
         int falling=(trigger>>10)&1u;
-        f.matching_edge=waveform_find_edge(f.samples,threshold,falling,3,503.0);
-        f.opposite_edge=waveform_find_edge(f.samples,threshold,!falling,3,503.0);
+        f.matching_edge=waveform_find_edge(f.samples,threshold,falling,3,(double)a->trigger_position);
+        f.opposite_edge=waveform_find_edge(f.samples,threshold,!falling,3,(double)a->trigger_position);
         if (count==1 || count%50==0) {
             char same[32]="none",other[32]="none";
             if (f.matching_edge.found) g_snprintf(same,sizeof same,"%.1f",f.matching_edge.index);
@@ -295,6 +300,13 @@ static gpointer acquisition_worker(gpointer data)
                        count,rate,f.forced?"forced":"normal",falling?"falling":"rising",threshold,same,other);
         }
         int mode = g_atomic_int_get(&a->requested_mode);
+        /* The hardware can fire on noise on the wrong slope. Drop those,
+         * but show one after 10 in a row so the screen cannot freeze. */
+        double miss = f.matching_edge.index - f.position;
+        if (!f.forced && (!f.matching_edge.index || miss > 40 || miss < -40) &&
+            ++rejected < 10)
+            continue;
+        rejected = 0;
         if (mode && f.forced) { /* Normal/Single: show only real triggers. */
             worker_state(a, TRUE, "Waiting for trigger");
             continue;
@@ -415,6 +427,11 @@ static void run_clicked(GtkButton *button, gpointer data)
     }
     a->initial_trigger=raw | (gtk_drop_down_get_selected(GTK_DROP_DOWN(a->edge))==1?0x400u:0u);
     g_atomic_int_set(&a->requested_trigger,(gint)a->initial_trigger);
+    {
+        static const unsigned positions[]={205,503,819};
+        guint p=gtk_drop_down_get_selected(GTK_DROP_DOWN(a->position_before));
+        a->trigger_position=positions[p<3?p:1];
+    }
     remember_device(a);
     queue_settings_save(a);
     a->active = info;
@@ -988,6 +1005,11 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_widget_set_tooltip_text(a->mode,"Trigger mode. Normal and Single hide auto-forced captures");
     gtk_box_append(GTK_BOX(trigger_row),a->mode);
     g_signal_connect(a->mode,"notify::selected",G_CALLBACK(mode_changed),a);
+    const char *positions[]={"Pre 20%","Pre 50%","Pre 80%",NULL};
+    a->position_before=gtk_drop_down_new_from_strings(positions);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->position_before),1);
+    gtk_widget_set_tooltip_text(a->position_before,"Record kept before the trigger. Applies at the next Run");
+    gtk_box_append(GTK_BOX(trigger_row),a->position_before);
     a->rate_hint=small_label("");
     gtk_widget_set_hexpand(a->rate_hint,TRUE);
     gtk_label_set_xalign(GTK_LABEL(a->rate_hint),1);
