@@ -1,18 +1,8 @@
-## 0.3.3 development note — digital trigger register support
-
-The library now exposes `mso19_auto_set_digital_trigger()` for an eight-bit
-logic pattern and don't-care mask. It uses the original vendor C register
-sequence (registers 5/6 for pattern/mask, 3/4 for LA mode). **This is not yet
-wired into the GTK GUI or validated against the physical instrument.** The
-working analog GUI behavior remains unchanged. Do not commit as a validated
-release until bench tests are complete. Next: integrate a GUI selector and
-verify D0/D1 triggering with the PIC generator.
-
 # mso19
 
 Standalone native Linux software for the Link Instruments MSO-19 mixed-signal instrument. Independent of JAC, Wine, Sigrok and Windows.
 
-Current development release: 0.3.0 (Auto rate now follows the timebase; 200 and 20 kS/s need bench checks). First target: MSO-19.2 (USB 3195:f190).
+Current tested release: 0.3.3 (digital pattern triggering). First target: MSO-19.2 (USB 3195:f190).
 Device discovery, calibration parsing and status were verified on a physical
 MSO-19.2 using 0.1.0. Version 0.1.1 successfully captured synchronized samples
 on the physical unit. Version 0.1.2 added a DAC override and one-line statistics. This release corrects the acquisition sequence using the vendor PiMSO19 reference after unstable repeat captures.
@@ -345,14 +335,20 @@ partial-record reporting when the selected rate cannot supply enough data,
 and intact Full record behavior. Physical GTK validation remains on i5.
 
 
-## 0.3.3 digital pattern trigger (experimental)
+## 0.3.3 digital pattern triggering (bench tested)
 
 Select **Digital pattern** under Trigger source. Enter eight characters in
 **D7..D0**, each `0` (low), `1` (high), or `X` (don't care), for example
 `XXXXXXX1` to match D0 high. At least one bit must be specified.
-The edge dropdown chooses the digital trigger slope. Press **Stop**, change
+The edge dropdown is available, but bench testing found no visible difference between Rising and Falling for the D0 low-pattern case. Press **Stop**, change
 the pattern/source, then **Run**; changes are not applied mid-capture.
 The existing analog threshold is still configured during initial setup.
-Digital triggering does not use the analog edge-rejection filter; the analog
-trace is not guaranteed to align with a digital event. This is a hardware
-validation build, not yet a confirmed production release.
+Digital triggering bypasses analog software stabilization and displays the
+hardware-positioned capture without searching for an analog threshold crossing.
+On the physical MSO-19.2, both `XXXXXXX1` and `XXXXXXX0` remained stable
+with Stabilize enabled after this fix. Before the fix, D0 low sometimes
+jumped about half a screen; with Stabilize disabled it was steady.
+Analog triggering retains its existing software alignment behavior and
+shows the same minor jitter previously observed in 0.3.2.
+The eight-channel pattern combinations have not all been tested, and
+full hardware behavior of the digital edge selector is not yet verified.
