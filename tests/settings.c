@@ -21,6 +21,8 @@ int main(void)
     s.trigger_cv=186; s.center_cv=-165; s.position=27;
     s.stabilize=0; s.width=1234; s.height=950; s.maximized=1;
     strcpy(s.serial,"4296334450360000799");
+    s.trigger_source=1; s.trigger_mode=2; s.trigger_pre=0;
+    strcpy(s.digital_pattern,"X01XX0X1");
     assert(scope_settings_save(path,&s)==0);
     struct stat st;
     assert(stat(path,&st)==0 && (st.st_mode&0777)==0600);
@@ -29,6 +31,8 @@ int main(void)
     assert(t.trigger_cv==186 && t.center_cv==-165 && t.position==27);
     assert(t.stabilize==0 && t.width==1234 && t.height==950 && t.maximized==1);
     assert(!strcmp(t.serial,s.serial));
+    assert(t.trigger_source==1 && t.trigger_mode==2 && t.trigger_pre==0);
+    assert(!strcmp(t.digital_pattern,"X01XX0X1"));
     s.trigger_cv=-271; s.position=64;
     assert(scope_settings_save(path,&s)==0);
     assert(scope_settings_load(path,&t)==0 && t.trigger_cv==-271 && t.position==64);

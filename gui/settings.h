@@ -7,6 +7,8 @@ typedef struct {
     int probe, scale, edge, timebase, rate;
     int trigger_cv, center_cv, position, stabilize;
     int width, height, maximized;
+    int trigger_source, trigger_mode, trigger_pre;
+    char digital_pattern[9];
     char serial[20];
 } scope_settings;
 

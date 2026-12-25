@@ -352,3 +352,12 @@ Analog triggering retains its existing software alignment behavior and
 shows the same minor jitter previously observed in 0.3.2.
 The eight-channel pattern combinations have not all been tested, and
 full hardware behavior of the digital edge selector is not yet verified.
+
+### Settings persistence (v0.3.3)
+
+The GTK4 console saves user preferences between sessions, including
+analog/digital trigger source, D7..D0 digital trigger pattern,
+trigger mode, pre-trigger position, and existing acquisition and
+display settings.
+
+Settings are restored automatically when the application starts.

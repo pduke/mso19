@@ -11,6 +11,7 @@
     X(probe,0,1,0) X(scale,0,11,6) X(edge,0,1,0) \
     X(timebase,0,10,5) X(rate,0,7,0) \
     X(trigger_cv,-6000,6000,0) X(center_cv,-6000,6000,0) X(position,0,100,50) X(stabilize,0,1,1) \
+    X(trigger_source,0,1,0) X(trigger_mode,0,2,0) X(trigger_pre,0,2,1) \
     X(width,500,10000,1080) X(height,320,10000,780) X(maximized,0,1,0)
 
 void scope_settings_defaults(scope_settings *s)
@@ -19,6 +20,18 @@ void scope_settings_defaults(scope_settings *s)
 #define DEFAULT(field,lo,hi,def) s->field = def;
     FIELDS(DEFAULT)
 #undef DEFAULT
+    memcpy(s->digital_pattern,"XXXXXXX1",9);
+}
+
+static int pattern_valid(const char *s)
+{
+    if (strlen(s)!=8) return 0;
+    int selected=0;
+    for (int i=0;i<8;i++) {
+        if (s[i]=='0' || s[i]=='1') selected=1;
+        else if (s[i]!='X') return 0;
+    }
+    return selected;
 }
 
 static int serial_valid(const char *s)
@@ -45,6 +58,10 @@ int scope_settings_load(const char *path, scope_settings *s)
         char *value=strchr(line,'=');
         if (!value) continue;
         *value++=0;
+        if (!strcmp(line,"digital_pattern")) {
+            if (pattern_valid(value)) memcpy(s->digital_pattern,value,9);
+            continue;
+        }
         if (!strcmp(line,"serial")) {
             if (serial_valid(value)) memcpy(s->serial,value,20);
             continue;
@@ -83,6 +100,7 @@ int scope_settings_save(const char *path, const scope_settings *s)
 #define WRITE(field,lo,hi,def) if (ok) ok=fprintf(f,#field "=%d\n",s->field)>=0;
         FIELDS(WRITE)
 #undef WRITE
+        if (ok) ok=fprintf(f,"digital_pattern=%s\n",pattern_valid(s->digital_pattern)?s->digital_pattern:"XXXXXXX1")>=0;
         if (ok && fflush(f)!=0) ok=0;
         if (ok && fsync(fd)!=0) ok=0;
         if (!ok) saved=errno?errno:EIO;

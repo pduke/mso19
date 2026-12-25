@@ -157,6 +157,13 @@ static gboolean save_settings_now(gpointer data)
     s->edge=(int)gtk_drop_down_get_selected(GTK_DROP_DOWN(a->edge));
     s->timebase=(int)gtk_drop_down_get_selected(GTK_DROP_DOWN(a->timebase));
     s->rate=(int)gtk_drop_down_get_selected(GTK_DROP_DOWN(a->rate));
+    s->trigger_source=(int)gtk_drop_down_get_selected(GTK_DROP_DOWN(a->trigger_source));
+    s->trigger_mode=(int)gtk_drop_down_get_selected(GTK_DROP_DOWN(a->mode));
+    s->trigger_pre=(int)gtk_drop_down_get_selected(GTK_DROP_DOWN(a->position_before));
+    const char *pattern=gtk_editable_get_text(GTK_EDITABLE(a->digital_pattern));
+    uint8_t bits,ignore;
+    if (parse_digital_pattern(pattern,&bits,&ignore))
+        memcpy(s->digital_pattern,pattern,9);
     s->trigger_cv=centivolts(gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger)));
     s->center_cv=centivolts(vertical_center(a));
     s->position=(int)gtk_range_get_value(GTK_RANGE(a->position));
@@ -683,11 +690,24 @@ static void line(cairo_t *cr, double x1, double y1, double x2, double y2)
     cairo_stroke(cr);
 }
 
+static void settings_selection_changed(GObject *object, GParamSpec *pspec, gpointer data)
+{
+    (void)object; (void)pspec;
+    queue_settings_save(data);
+}
+
+static void settings_text_changed(GtkEditable *editable, gpointer data)
+{
+    (void)editable;
+    queue_settings_save(data);
+}
+
 static void mode_changed(GObject *object, GParamSpec *pspec, gpointer data)
 {
     (void)pspec;
     App *a = data;
     g_atomic_int_set(&a->requested_mode,(gint)gtk_drop_down_get_selected(GTK_DROP_DOWN(object)));
+    queue_settings_save(a);
 }
 
 /* Left click places cursor A, right click B, middle click clears. */
@@ -1041,12 +1061,13 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_box_append(GTK_BOX(trigger_row),a->stabilize);
     const char *modes[]={"Auto","Normal","Single",NULL};
     a->mode=gtk_drop_down_new_from_strings(modes);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->mode),(guint)a->settings.trigger_mode);
     gtk_widget_set_tooltip_text(a->mode,"Trigger mode. Normal and Single hide auto-forced captures");
     gtk_box_append(GTK_BOX(trigger_row),a->mode);
     g_signal_connect(a->mode,"notify::selected",G_CALLBACK(mode_changed),a);
     const char *positions[]={"Pre 20%","Pre 50%","Pre 80%",NULL};
     a->position_before=gtk_drop_down_new_from_strings(positions);
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->position_before),1);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->position_before),(guint)a->settings.trigger_pre);
     gtk_widget_set_tooltip_text(a->position_before,"Record kept before the trigger. Applies at the next Run");
     gtk_box_append(GTK_BOX(trigger_row),a->position_before);
     GtkWidget *digital_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
@@ -1054,10 +1075,11 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_box_append(GTK_BOX(digital_row),small_label("Trigger source"));
     const char *sources[]={"Analog edge","Digital pattern",NULL};
     a->trigger_source=gtk_drop_down_new_from_strings(sources);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->trigger_source),(guint)a->settings.trigger_source);
     gtk_box_append(GTK_BOX(digital_row),a->trigger_source);
     gtk_box_append(GTK_BOX(digital_row),small_label("D7..D0"));
     a->digital_pattern=gtk_entry_new();
-    gtk_editable_set_text(GTK_EDITABLE(a->digital_pattern),"XXXXXXX1");
+    gtk_editable_set_text(GTK_EDITABLE(a->digital_pattern),a->settings.digital_pattern);
     gtk_entry_set_max_length(GTK_ENTRY(a->digital_pattern),8);
     gtk_widget_set_tooltip_text(a->digital_pattern,"8 bits, D7 left to D0 right; 0 low, 1 high, X don't care. Set before Run.");
     gtk_box_append(GTK_BOX(digital_row),a->digital_pattern);
@@ -1137,6 +1159,9 @@ static void activate(GtkApplication *application, gpointer data)
     g_signal_connect(a->trigger,"value-changed",G_CALLBACK(trigger_changed),a);
     g_signal_connect(a->edge,"notify::selected",G_CALLBACK(edge_changed),a);
     g_signal_connect(a->stabilize,"toggled",G_CALLBACK(stabilize_changed),a);
+    g_signal_connect(a->trigger_source,"notify::selected",G_CALLBACK(settings_selection_changed),a);
+    g_signal_connect(a->position_before,"notify::selected",G_CALLBACK(settings_selection_changed),a);
+    g_signal_connect(a->digital_pattern,"changed",G_CALLBACK(settings_text_changed),a);
     g_signal_connect(a->vertical,"value-changed",G_CALLBACK(vertical_changed),a);
     g_signal_connect(zero,"clicked",G_CALLBACK(vertical_reset),a);
     rescan(NULL,a);
