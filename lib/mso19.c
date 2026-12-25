@@ -519,6 +519,41 @@ fail:
     return -1;
 }
 
+int mso19_auto_set_digital_trigger(mso19_device *d, uint8_t pattern,
+                                   uint8_t ignore_mask, int slope_rising,
+                                   mso19_capture_report *r)
+{
+    if (!d || d->fd < 0 || !d->auto_configured || !r ||
+        (slope_rising != 0 && slope_rising != 1)) {
+        errno = EINVAL; return -1;
+    }
+    memset(r, 0, sizeof *r);
+    r->stage = "digital trigger initial status";
+    if (mso19_status(d, &r->initial_status) < 0) goto fail;
+    r->initial_valid = 1;
+    if ((r->initial_status & 0xf) != 1) { errno = EBUSY; goto fail; }
+    /* Original vendor ConfigureTriggerHardware19(): LA = 0xe000,
+     * bit 10 chooses rising; registers 5/6 hold pattern and ignore mask.
+     * Do not modify trigger output source or alternate register pages. */
+    unsigned word = 0xe000u | (slope_rising ? 0x0400u : 0u);
+    const struct reg_value regs[] = {
+        {5, pattern}, {6, ignore_mask},
+        {3, (uint8_t)word}, {4, (uint8_t)(word >> 8)}
+    };
+    r->stage = "program digital trigger";
+    if (write_registers(d, regs, sizeof regs / sizeof regs[0]) < 0) goto fail;
+    pause_ms(10);
+    r->stage = "digital trigger final status";
+    if (mso19_status(d, &r->last_status) < 0) goto fail;
+    r->polls = 1;
+    if ((r->last_status & 0xf) != 1) { errno = EPROTO; goto fail; }
+    r->stage = "digital trigger changed";
+    return 0;
+fail:
+    d->auto_configured = 0;
+    return -1;
+}
+
 int mso19_auto_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
                        mso19_capture_report *r)
 {

@@ -22,8 +22,10 @@ typedef struct {
 typedef struct {
     GtkApplication *application;
     GtkWidget *window, *device, *probe, *scale, *run, *stop, *scan, *save;
-    GtkWidget *status, *metrics, *plot, *save_feedback, *trigger, *edge, *rate, *timebase, *position, *rate_hint, *vertical, *clip, *range_hint, *stabilize, *mode, *position_before;
+    GtkWidget *status, *metrics, *plot, *save_feedback, *trigger, *edge, *trigger_source, *digital_pattern, *rate, *timebase, *position, *rate_hint, *vertical, *clip, *range_hint, *stabilize, *mode, *position_before;
     unsigned trigger_position;
+    gboolean digital_active;
+    uint8_t digital_bits, digital_ignore;
     gint requested_mode; /* 0 auto, 1 normal, 2 single */
     double cursor[2];    /* plot fraction, negative = off */
     mso19_info devices[MAX_DEVICES], active;
@@ -41,6 +43,22 @@ typedef struct {
     gboolean restoring, scanning;
     gboolean draw_reported, draw_frame_reported;
 } App;
+
+/* Pattern is D7..D0, using 0, 1, X (don't care). */
+static gboolean parse_digital_pattern(const char *s, uint8_t *bits, uint8_t *ignore)
+{
+    if (!s || strlen(s)!=8) return FALSE;
+    unsigned b=0, m=0;
+    for (unsigned i=0;i<8;i++) {
+        char c=s[i]; unsigned bit=7-i;
+        if (c=='1') b|=1u<<bit;
+        else if (c=='x' || c=='X') m|=1u<<bit;
+        else if (c!='0') return FALSE;
+    }
+    if (m==255) return FALSE; /* A trigger with no constrained bits is meaningless. */
+    *bits=(uint8_t)b; *ignore=(uint8_t)m;
+    return TRUE;
+}
 
 static unsigned probe_factor(App *a)
 {
@@ -229,6 +247,18 @@ static gpointer acquisition_worker(gpointer data)
         worker_state(a, FALSE, message);
         return NULL;
     }
+    if (a->digital_active) {
+        if (mso19_auto_set_digital_trigger(&d,a->digital_bits,a->digital_ignore,
+                gtk_drop_down_get_selected(GTK_DROP_DOWN(a->edge))==0,&report)<0) {
+            g_snprintf(message,sizeof message,"Digital trigger setup: %s (%s)",
+                       report.stage?report.stage:"unknown",g_strerror(errno));
+            mso19_close(&d);
+            worker_state(a,FALSE,message);
+            return NULL;
+        }
+        g_printerr("Digital trigger armed: pattern=0x%02x ignore=0x%02x\n",
+                   a->digital_bits,a->digital_ignore);
+    }
     g_printerr("Acquisition: configuration complete\n");
     worker_state(a, TRUE, "Acquiring");
     gint64 start = g_get_monotonic_time();
@@ -257,7 +287,7 @@ static gpointer acquisition_worker(gpointer data)
             continue;
         }
         unsigned requested_trigger=(unsigned)g_atomic_int_get(&a->requested_trigger);
-        if (requested_trigger != trigger) {
+        if (!a->digital_active && requested_trigger != trigger) {
             worker_state(a,TRUE,"Changing trigger");
             if (mso19_auto_set_trigger(&d,requested_trigger & 1023u,
                                        (requested_trigger >> 10) & 1u,&report)<0) {
@@ -303,7 +333,7 @@ static gpointer acquisition_worker(gpointer data)
         /* The hardware can fire on noise on the wrong slope. Drop those,
          * but show one after 10 in a row so the screen cannot freeze. */
         double miss = f.matching_edge.index - f.position;
-        if (!f.forced && (!f.matching_edge.index || miss > 40 || miss < -40) &&
+        if (!a->digital_active && !f.forced && (!f.matching_edge.index || miss > 40 || miss < -40) &&
             ++rejected < 10)
             continue;
         rejected = 0;
@@ -425,6 +455,13 @@ static void run_clicked(GtkButton *button, gpointer data)
         g_printerr("Run blocked: trigger level outside ADC range\n");
         return;
     }
+    a->digital_active=gtk_drop_down_get_selected(GTK_DROP_DOWN(a->trigger_source))==1;
+    if (a->digital_active && !parse_digital_pattern(
+            gtk_editable_get_text(GTK_EDITABLE(a->digital_pattern)),
+            &a->digital_bits,&a->digital_ignore)) {
+        set_label(a->status,"Digital pattern must be 8 characters (D7..D0: 0, 1, X), at least one 0/1");
+        return;
+    }
     a->initial_trigger=raw | (gtk_drop_down_get_selected(GTK_DROP_DOWN(a->edge))==1?0x400u:0u);
     g_atomic_int_set(&a->requested_trigger,(gint)a->initial_trigger);
     {
@@ -499,14 +536,16 @@ static gboolean update_ui(gpointer data)
         set_label(a->status,state);
     } else if (working && f.sequence) {
         char check[112];
-        if (f.matching_edge.found) {
+        if (a->digital_active) {
+            g_snprintf(check,sizeof check,"Digital pattern D7..D0");
+        } else if (f.matching_edge.found) {
             g_snprintf(check,sizeof check,"%s %s %.0f%s",
                        gtk_check_button_get_active(GTK_CHECK_BUTTON(a->stabilize))?"Aligned":"Found",
                        f.trigger_word&0x400u?"↓":"↑",f.matching_edge.index,
                        opposite_closer(&f)?" (opposite nearer center)":"");
         } else g_snprintf(check,sizeof check,"No matching edge%s",f.opposite_edge.found?" (opposite found)":"");
         waveform_view coverage=display_view(a,f.sample_rate);
-        if (stabilize_enabled(a) && f.matching_edge.found)
+        if (!a->digital_active && stabilize_enabled(a) && f.matching_edge.found)
             coverage=waveform_align_view(coverage,f.sample_rate,f.matching_edge);
         g_snprintf(message,sizeof message,"Frame %" G_GUINT64_FORMAT " • %.1f fps • %s • %s%s%s",
                    f.sequence,f.fps,f.forced?"Auto-forced":"HW normal",check,
@@ -723,8 +762,8 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
     rgb(cr,.63,.74,.78);
     unsigned shown_rate = a->visible.sequence ? a->visible_rate : (a->thread ? a->active_rate : sample_rate(a));
     waveform_view view=display_view(a,shown_rate);
-    gboolean aligned=a->visible.sequence && a->visible.matching_edge.found &&
-                     gtk_check_button_get_active(GTK_CHECK_BUTTON(a->stabilize));
+    gboolean aligned=!a->digital_active && a->visible.sequence &&
+                     a->visible.matching_edge.found && stabilize_enabled(a);
     double trigger_us=0.0;
     if (aligned) {
         view=waveform_align_view(view,shown_rate,a->visible.matching_edge);
@@ -1010,6 +1049,19 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_drop_down_set_selected(GTK_DROP_DOWN(a->position_before),1);
     gtk_widget_set_tooltip_text(a->position_before,"Record kept before the trigger. Applies at the next Run");
     gtk_box_append(GTK_BOX(trigger_row),a->position_before);
+    GtkWidget *digital_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    gtk_box_append(GTK_BOX(outer),digital_row);
+    gtk_box_append(GTK_BOX(digital_row),small_label("Trigger source"));
+    const char *sources[]={"Analog edge","Digital pattern",NULL};
+    a->trigger_source=gtk_drop_down_new_from_strings(sources);
+    gtk_box_append(GTK_BOX(digital_row),a->trigger_source);
+    gtk_box_append(GTK_BOX(digital_row),small_label("D7..D0"));
+    a->digital_pattern=gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(a->digital_pattern),"XXXXXXX1");
+    gtk_entry_set_max_length(GTK_ENTRY(a->digital_pattern),8);
+    gtk_widget_set_tooltip_text(a->digital_pattern,"8 bits, D7 left to D0 right; 0 low, 1 high, X don't care. Set before Run.");
+    gtk_box_append(GTK_BOX(digital_row),a->digital_pattern);
+    gtk_box_append(GTK_BOX(digital_row),small_label("Digital trigger uses edge direction above; Stop/Run to change"));
     a->rate_hint=small_label("");
     gtk_widget_set_hexpand(a->rate_hint,TRUE);
     gtk_label_set_xalign(GTK_LABEL(a->rate_hint),1);

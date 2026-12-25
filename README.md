@@ -1,3 +1,13 @@
+## 0.3.3 development note — digital trigger register support
+
+The library now exposes `mso19_auto_set_digital_trigger()` for an eight-bit
+logic pattern and don't-care mask. It uses the original vendor C register
+sequence (registers 5/6 for pattern/mask, 3/4 for LA mode). **This is not yet
+wired into the GTK GUI or validated against the physical instrument.** The
+working analog GUI behavior remains unchanged. Do not commit as a validated
+release until bench tests are complete. Next: integrate a GUI selector and
+verify D0/D1 triggering with the PIC generator.
+
 # mso19
 
 Standalone native Linux software for the Link Instruments MSO-19 mixed-signal instrument. Independent of JAC, Wine, Sigrok and Windows.
@@ -333,3 +343,16 @@ Tests include alternating trigger shifts with full-left and full-right
 pan at 500 us/div and 2 ms/div, fixed trigger-relative display timestamps,
 partial-record reporting when the selected rate cannot supply enough data,
 and intact Full record behavior. Physical GTK validation remains on i5.
+
+
+## 0.3.3 digital pattern trigger (experimental)
+
+Select **Digital pattern** under Trigger source. Enter eight characters in
+**D7..D0**, each `0` (low), `1` (high), or `X` (don't care), for example
+`XXXXXXX1` to match D0 high. At least one bit must be specified.
+The edge dropdown chooses the digital trigger slope. Press **Stop**, change
+the pattern/source, then **Run**; changes are not applied mid-capture.
+The existing analog threshold is still configured during initial setup.
+Digital triggering does not use the analog edge-rejection filter; the analog
+trace is not guaranteed to align with a digital event. This is a hardware
+validation build, not yet a confirmed production release.

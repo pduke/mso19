@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MSO19_VERSION "0.3.2"
+#define MSO19_VERSION "0.3.3"
 #define MSO19_SAMPLES 1024u
 /* Bench-checked on model 6/rev 0. Other supported rates are provisional. */
 #define MSO19_DEFAULT_RATE 500000u
@@ -83,6 +83,12 @@ int mso19_auto_set_rate(mso19_device *device, unsigned sample_rate,
  * Same idle checks and failure recovery as mso19_auto_set_rate. */
 int mso19_auto_set_trigger(mso19_device *device, unsigned raw_threshold, int falling,
                            mso19_capture_report *report);
+/* Digital pattern: pattern bit i corresponds to D(i); ignore_mask bit i=1
+ * means don't care. slope_rising selects the vendor LA edge polarity.
+ * Call only while idle between captures. Hardware behavior requires bench validation. */
+int mso19_auto_set_digital_trigger(mso19_device *device, uint8_t pattern,
+                                   uint8_t ignore_mask, int slope_rising,
+                                   mso19_capture_report *report);
 int mso19_auto_capture(mso19_device *device, mso19_sample samples[MSO19_SAMPLES],
                        mso19_capture_report *report);
 #endif
