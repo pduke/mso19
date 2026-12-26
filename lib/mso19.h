@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MSO19_VERSION "0.3.3"
+#define MSO19_VERSION "0.3.4"
 #define MSO19_SAMPLES 1024u
 /* Bench-checked on model 6/rev 0. Other supported rates are provisional. */
 #define MSO19_DEFAULT_RATE 500000u
@@ -26,6 +26,7 @@ typedef struct {
 
 typedef struct {
     int fd;
+    int ac_coupling; /* nonzero clears the DC bit in register 14 */
     unsigned trigger_position; /* samples kept before trigger; 0 = 503 */
     int timeout_ms;
     int auto_configured;

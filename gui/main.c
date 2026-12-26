@@ -22,6 +22,10 @@ typedef struct {
 typedef struct {
     GtkApplication *application;
     GtkWidget *window, *device, *probe, *scale, *run, *stop, *scan, *save;
+    GtkWidget *coupling;
+    gint requested_ac;
+    double dc_trigger;
+    int view_mode; /* 0 MSO, 1 analog, 2 digital */
     GtkWidget *status, *metrics, *plot, *save_feedback, *trigger, *edge, *trigger_source, *digital_pattern, *rate, *timebase, *position, *rate_hint, *vertical, *clip, *range_hint, *stabilize, *mode, *position_before;
     unsigned trigger_position;
     gboolean digital_active;
@@ -244,6 +248,7 @@ static gpointer acquisition_worker(gpointer data)
         return NULL;
     }
     d.trigger_position = a->trigger_position;
+    d.ac_coupling = g_atomic_int_get(&a->requested_ac);
     if (mso19_prepare_auto_rate(&d, a->active.dac_offset, trigger & 1023u, (trigger >> 10) & 1u, rate, &report) < 0) {
         g_snprintf(message, sizeof message, "%s: %s",
                    report.stage ? report.stage : "Setup", g_strerror(errno));
@@ -293,6 +298,7 @@ static gpointer acquisition_worker(gpointer data)
             /* Coalesce further clicks before arming the next capture. */
             continue;
         }
+        d.ac_coupling = g_atomic_int_get(&a->requested_ac); /* next arm applies it */
         unsigned requested_trigger=(unsigned)g_atomic_int_get(&a->requested_trigger);
         if (!a->digital_active && requested_trigger != trigger) {
             worker_state(a,TRUE,"Changing trigger");
@@ -496,7 +502,6 @@ static void run_clicked(GtkButton *button, gpointer data)
     gtk_widget_set_sensitive(a->stop, TRUE);
     gtk_widget_set_sensitive(a->scan, FALSE);
     gtk_widget_set_sensitive(a->device, FALSE);
-    gtk_widget_set_sensitive(a->probe, FALSE);
     refresh_metrics(a);
     refresh_voltage_controls(a);
     refresh_time_controls(a);
@@ -579,11 +584,28 @@ static gboolean update_ui(gpointer data)
     return G_SOURCE_CONTINUE;
 }
 
+static void request_trigger(App *a);
+
 static void device_or_probe_changed(GObject *object, GParamSpec *pspec, gpointer data)
 {
     (void)pspec;
     App *a = data;
-    if (a->thread || a->scanning) return;
+    if (a->scanning) return;
+    if (a->thread) {
+        /* Probe factor only rescales volts, so it can change while running. */
+        if (object!=G_OBJECT(a->probe)) return;
+        unsigned factor=probe_factor(a);
+        double volts=gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger));
+        double lsb=a->active.vbit_raw/10000000.0*factor;
+        a->visible_probe=factor;
+        gtk_spin_button_set_range(GTK_SPIN_BUTTON(a->trigger),-510*lsb,511*lsb);
+        gtk_spin_button_set_increments(GTK_SPIN_BUTTON(a->trigger),0.01*factor,0.1*factor);
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->trigger),volts);
+        request_trigger(a);
+        refresh_metrics(a);
+        refresh_voltage_controls(a);
+        return;
+    }
     if (object==G_OBJECT(a->device) && !a->restoring) remember_device(a);
     select_device(a);
     unsigned i = gtk_drop_down_get_selected(GTK_DROP_DOWN(a->device));
@@ -722,6 +744,51 @@ static void plot_clicked(GtkGestureClick *g, int n, double px, double py, gpoint
     gtk_widget_queue_draw(a->plot);
 }
 
+static void view_toggled(GtkToggleButton *b, gpointer data)
+{
+    App *a=data;
+    if (!gtk_toggle_button_get_active(b)) return;
+    a->view_mode=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b),"view"));
+    if (a->plot) gtk_widget_queue_draw(a->plot);
+}
+
+/* G, 0 or F5 toggles Run/Stop, except while typing in a field. */
+static gboolean key_pressed(GtkEventControllerKey *c, guint key, guint code,
+                            GdkModifierType mods, gpointer data)
+{
+    (void)c; (void)code;
+    App *a=data;
+    GtkWidget *focus=gtk_window_get_focus(GTK_WINDOW(a->window));
+    if ((focus && GTK_IS_EDITABLE(focus)) || (mods&(GDK_CONTROL_MASK|GDK_ALT_MASK)))
+        return FALSE;
+    if (key!=GDK_KEY_g && key!=GDK_KEY_G && key!=GDK_KEY_0 &&
+        key!=GDK_KEY_KP_0 && key!=GDK_KEY_F5) return FALSE;
+    if (gtk_widget_get_sensitive(a->run)) g_signal_emit_by_name(a->run,"clicked");
+    else if (gtk_widget_get_sensitive(a->stop)) g_signal_emit_by_name(a->stop,"clicked");
+    return TRUE;
+}
+
+static void coupling_changed(GObject *object, GParamSpec *pspec, gpointer data)
+{
+    (void)pspec;
+    App *a=data;
+    int ac=gtk_drop_down_get_selected(GTK_DROP_DOWN(object))==1;
+    g_atomic_int_set(&a->requested_ac,ac);
+    /* AC: zero in the middle. DC: zero one division above the bottom. */
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->vertical),ac?0:3*volts_per_div(a));
+    if (ac) a->dc_trigger=gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger));
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->trigger),ac?0:a->dc_trigger);
+    gtk_widget_queue_draw(a->plot);
+}
+
+/* As on a bench scope, time/div picks the sample rate so the trace fills the screen. */
+static void timebase_selected(GObject *object, GParamSpec *pspec, gpointer data)
+{
+    (void)object; (void)pspec;
+    App *a=data;
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->rate),0);
+}
+
 static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
 {
     (void)area;
@@ -739,16 +806,18 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
         return;
     }
     const double x = 82, right = width-22, top = 35;
-    const double w = right-x, h = (height-95)*.56;
-    const double bottom = top+h, digital_top = bottom+29;
-    const double lane = (height-digital_top-34)/8.0;
+    const int show_a = a->view_mode != 2, show_d = a->view_mode != 1;
+    const double w = right-x;
+    const double h = !show_a ? 0 : !show_d ? height-top-34 : (height-95)*.60;
+    const double bottom = top+h, digital_top = show_a && show_d ? bottom+29 : bottom;
+    const double lane = show_d ? (height-digital_top-34)/8.0 : 0;
     const double vdiv = volts_per_div(a), center = top+h/2;
     const double zero_center = vertical_center(a);
     char b[64];
     cairo_select_font_face(cr,"monospace",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(cr, 11);
     rgb(cr,.63,.74,.78);
-    g_snprintf(b,sizeof b,"A1   %.3g V/div  •  DC",vdiv);
+    g_snprintf(b,sizeof b,"A1   %.3g V/div  •  %s",vdiv,g_atomic_int_get(&a->requested_ac)?"AC":"DC");
     plot_text(cr,x,20,b);
     cairo_set_line_width(cr,0.8);
     for (int i=0;i<=10;i++) {
@@ -756,7 +825,7 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
         rgb(cr,.14,.22,.25);
         line(cr,xx,top,xx,digital_top+lane*8);
     }
-    for (int i=0;i<=8;i++) {
+    for (int i=0;show_a && i<=8;i++) {
         double y=top+h*i/8.0;
         rgb(cr,i==4?.20:.14,i==4?.30:.22,i==4?.33:.25);
         line(cr,x,y,right,y);
@@ -766,12 +835,12 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
         plot_text(cr,5,y+4,b);
     }
     double ground_y = top+h*waveform_y_fraction(0,zero_center,vdiv);
-    if (ground_y >= top && ground_y <= bottom) {
+    if (show_a && ground_y >= top && ground_y <= bottom) {
         rgb(cr,.33,.43,.47);
         line(cr,x,ground_y,right,ground_y);
         plot_text(cr,x+2,ground_y-3,"0 V");
     }
-    for (int i=0;i<8;i++) {
+    for (int i=0;show_d && i<8;i++) {
         double y=digital_top+i*lane;
         rgb(cr,.14,.22,.25);
         line(cr,x,y+lane,right,y+lane);
@@ -834,7 +903,7 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
     /* Trigger threshold indicator, in physical probe volts. */
     double trig_v=waveform_voltage(a->visible.trigger_word & 1023u,a->visible_vbit,record_probe(a));
     double trig_y = top + h*waveform_y_fraction(trig_v,zero_center,vdiv);
-    if (trig_y >= top && trig_y <= bottom) {
+    if (show_a && trig_y >= top && trig_y <= bottom) {
         const double dash[] = {5.0, 5.0};
         rgb(cr, .91, .44, .35);
         cairo_set_line_width(cr, 1);
@@ -851,7 +920,7 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
     cairo_clip(cr);
     rgb(cr,1.0,.80,.27);
     cairo_set_line_width(cr,1.5);
-    for (unsigned j=0;j<MSO19_SAMPLES;j++) {
+    for (unsigned j=0;show_a && j<MSO19_SAMPLES;j++) {
         double xx=x+w*waveform_x_fraction(j,shown_rate,view);
         double volts=waveform_voltage(a->visible.samples[j].analog_raw,
                                       a->visible_vbit,record_probe(a));
@@ -866,7 +935,7 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
     cairo_clip(cr);
     rgb(cr,.30,.90,.68);
     cairo_set_line_width(cr,1.4);
-    for (unsigned bit=0;bit<8;bit++) {
+    for (unsigned bit=0;show_d && bit<8;bit++) {
         double y=digital_top+bit*lane;
         double low=y+lane*.76, high=y+lane*.24;
         int prev=(a->visible.samples[0].digital>>bit)&1u;
@@ -1014,11 +1083,30 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_box_append(GTK_BOX(toolbar),a->run);
     gtk_box_append(GTK_BOX(toolbar),a->stop);
     gtk_box_append(GTK_BOX(toolbar),a->save);
+    gtk_widget_set_visible(a->save,FALSE); /* No file functions in this version. */
     gtk_widget_set_sensitive(a->stop,FALSE);
     gtk_widget_set_sensitive(a->save,FALSE);
 
-    GtkWidget *controls=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,10);
-    gtk_box_append(GTK_BOX(outer),controls);
+    GtkWidget *advanced=gtk_expander_new("Probe / offset / digital");
+    GtkWidget *body=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    GtkWidget *left=gtk_box_new(GTK_ORIENTATION_VERTICAL,10);
+    GtkWidget *view_area=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
+    GtkWidget *scroller=gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller),GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroller),TRUE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller),left);
+    /* Sliders inside want to expand; keep the column narrow anyway. */
+    gtk_widget_set_hexpand(scroller,FALSE);
+    gtk_widget_set_size_request(left,190,-1);
+    gtk_box_append(GTK_BOX(body),scroller);
+    gtk_box_append(GTK_BOX(body),view_area);
+    gtk_widget_set_hexpand(view_area,TRUE);
+    gtk_widget_set_vexpand(body,TRUE);
+    GtkWidget *advanced_box=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
+    gtk_box_append(GTK_BOX(left),advanced);
+    gtk_expander_set_child(GTK_EXPANDER(advanced),advanced_box);
+    GtkWidget *controls=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+    gtk_box_append(GTK_BOX(advanced_box),controls);
     const char *probes[]={"1×","10×",NULL};
     const char *scales[]={"5 mV","10 mV","20 mV","50 mV","100 mV","200 mV","500 mV",
                           "1 V","2 V","5 V","10 V","20 V",NULL};
@@ -1044,8 +1132,8 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_label_set_ellipsize(GTK_LABEL(a->range_hint),PANGO_ELLIPSIZE_END);
     gtk_box_append(GTK_BOX(controls),a->range_hint);
 
-    GtkWidget *trigger_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
-    gtk_box_append(GTK_BOX(outer),trigger_row);
+    GtkWidget *trigger_row=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+    gtk_box_append(GTK_BOX(left),trigger_row);
     gtk_box_append(GTK_BOX(trigger_row),small_label("Trigger level (V)"));
     a->trigger=gtk_spin_button_new_with_range(-2.19,2.19,0.01);
     gtk_spin_button_set_digits(GTK_SPIN_BUTTON(a->trigger),2);
@@ -1070,20 +1158,20 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_drop_down_set_selected(GTK_DROP_DOWN(a->position_before),(guint)a->settings.trigger_pre);
     gtk_widget_set_tooltip_text(a->position_before,"Record kept before the trigger. Applies at the next Run");
     gtk_box_append(GTK_BOX(trigger_row),a->position_before);
-    GtkWidget *digital_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
-    gtk_box_append(GTK_BOX(outer),digital_row);
-    gtk_box_append(GTK_BOX(digital_row),small_label("Trigger source"));
+    GtkWidget *digital_row=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+    gtk_box_append(GTK_BOX(advanced_box),digital_row);
+    GtkWidget *trigger_source_label=small_label("Trigger source");
     const char *sources[]={"Analog edge","Digital pattern",NULL};
     a->trigger_source=gtk_drop_down_new_from_strings(sources);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(a->trigger_source),(guint)a->settings.trigger_source);
-    gtk_box_append(GTK_BOX(digital_row),a->trigger_source);
+
     gtk_box_append(GTK_BOX(digital_row),small_label("D7..D0"));
     a->digital_pattern=gtk_entry_new();
     gtk_editable_set_text(GTK_EDITABLE(a->digital_pattern),a->settings.digital_pattern);
     gtk_entry_set_max_length(GTK_ENTRY(a->digital_pattern),8);
     gtk_widget_set_tooltip_text(a->digital_pattern,"8 bits, D7 left to D0 right; 0 low, 1 high, X don't care. Set before Run.");
     gtk_box_append(GTK_BOX(digital_row),a->digital_pattern);
-    gtk_box_append(GTK_BOX(digital_row),small_label("Digital trigger uses edge direction above; Stop/Run to change"));
+    gtk_box_append(GTK_BOX(digital_row),small_label("Stop/Run to apply"));
     a->rate_hint=small_label("");
     gtk_widget_set_hexpand(a->rate_hint,TRUE);
     gtk_label_set_xalign(GTK_LABEL(a->rate_hint),1);
@@ -1091,12 +1179,14 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_label_set_width_chars(GTK_LABEL(a->rate_hint),18);
     gtk_box_append(GTK_BOX(trigger_row),a->rate_hint);
 
-    GtkWidget *timing=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
-    gtk_box_append(GTK_BOX(outer),timing);
+    GtkWidget *timing=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+    gtk_box_append(GTK_BOX(left),timing);
     const char *times[]={"Full record","10 µs/div","20 µs/div","50 µs/div","100 µs/div","200 µs/div",
                         "500 µs/div","1 ms/div","2 ms/div","5 ms/div","10 ms/div",NULL};
     a->timebase=gtk_drop_down_new_from_strings(times);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(a->timebase),(guint)a->settings.timebase);
+    gtk_box_append(GTK_BOX(timing),trigger_source_label);
+    gtk_box_append(GTK_BOX(timing),a->trigger_source);
     gtk_box_append(GTK_BOX(timing),small_label("Time"));
     gtk_box_append(GTK_BOX(timing),a->timebase);
     const char *rates[]={"Auto","10 kS/s (est.)","25 kS/s (est.)","50 kS/s (est.)","100 kS/s (approx.)",
@@ -1115,7 +1205,7 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_box_append(GTK_BOX(timing),a->position);
 
     GtkWidget *measurement_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
-    gtk_box_append(GTK_BOX(outer),measurement_row);
+    gtk_box_append(GTK_BOX(view_area),measurement_row);
     a->metrics=gtk_label_new("No acquisition yet");
     gtk_label_set_xalign(GTK_LABEL(a->metrics),0);
     gtk_label_set_selectable(GTK_LABEL(a->metrics),TRUE);
@@ -1125,7 +1215,15 @@ static void activate(GtkApplication *application, gpointer data)
     a->clip=gtk_label_new("");
     gtk_widget_add_css_class(a->clip,"error");
     gtk_box_append(GTK_BOX(measurement_row),a->clip);
+    gtk_label_set_wrap(GTK_LABEL(a->metrics),TRUE);
+    GtkWidget *hints[]={a->range_hint,a->rate_hint};
+    for (int i=0;i<2;i++) {
+        gtk_label_set_wrap(GTK_LABEL(hints[i]),TRUE);
+        gtk_label_set_max_width_chars(GTK_LABEL(hints[i]),22);
+    }
     a->plot=gtk_drawing_area_new();
+    gtk_widget_set_hexpand(a->plot,TRUE);
+    gtk_widget_set_vexpand(a->plot,TRUE);
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(a->plot),600);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(a->plot),350);
     gtk_widget_set_size_request(a->plot,500,320);
@@ -1137,15 +1235,34 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click),0);
     g_signal_connect(click,"pressed",G_CALLBACK(plot_clicked),a);
     gtk_widget_add_controller(a->plot,GTK_EVENT_CONTROLLER(click));
-    gtk_box_append(GTK_BOX(outer),a->plot);
+    gtk_box_append(GTK_BOX(view_area),a->plot);
     a->status=gtk_label_new("Scanning...");
     gtk_label_set_xalign(GTK_LABEL(a->status),0);
     gtk_label_set_ellipsize(GTK_LABEL(a->status),PANGO_ELLIPSIZE_END);
-    gtk_box_append(GTK_BOX(outer),a->status);
+    gtk_box_append(GTK_BOX(view_area),a->status);
     a->save_feedback=gtk_label_new("");
     gtk_label_set_xalign(GTK_LABEL(a->save_feedback),0);
     gtk_label_set_ellipsize(GTK_LABEL(a->save_feedback),PANGO_ELLIPSIZE_END);
-    gtk_box_append(GTK_BOX(outer),a->save_feedback);
+    gtk_box_append(GTK_BOX(view_area),a->save_feedback);
+    gtk_box_append(GTK_BOX(outer),body);
+    const char *couplings[]={"DC","AC",NULL};
+    a->coupling=gtk_drop_down_new_from_strings(couplings);
+    gtk_box_prepend(GTK_BOX(left),a->coupling);
+    g_signal_connect(a->coupling,"notify::selected",G_CALLBACK(coupling_changed),a);
+    const char *names[]={"MSO","Scope","Digital"};
+    GtkWidget *first=NULL;
+    for (int i=0;i<3;i++) {
+        GtkWidget *b=gtk_toggle_button_new_with_label(names[i]);
+        g_object_set_data(G_OBJECT(b),"view",GINT_TO_POINTER(i));
+        if (first) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(b),GTK_TOGGLE_BUTTON(first));
+        else { first=b; gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(b),TRUE); }
+        g_signal_connect(b,"toggled",G_CALLBACK(view_toggled),a);
+        gtk_box_append(GTK_BOX(toolbar),b);
+    }
+    GtkEventController *keys=gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys,GTK_PHASE_CAPTURE);
+    g_signal_connect(keys,"key-pressed",G_CALLBACK(key_pressed),a);
+    gtk_widget_add_controller(a->window,keys);
     g_signal_connect(a->scan,"clicked",G_CALLBACK(rescan),a);
     g_signal_connect(a->run,"clicked",G_CALLBACK(run_clicked),a);
     g_signal_connect(a->stop,"clicked",G_CALLBACK(stop_clicked),a);
@@ -1154,6 +1271,7 @@ static void activate(GtkApplication *application, gpointer data)
     g_signal_connect(a->probe,"notify::selected",G_CALLBACK(device_or_probe_changed),a);
     g_signal_connect(a->scale,"notify::selected",G_CALLBACK(display_changed),a);
     g_signal_connect(a->rate,"notify::selected",G_CALLBACK(display_changed),a);
+    g_signal_connect(a->timebase,"notify::selected",G_CALLBACK(timebase_selected),a);
     g_signal_connect(a->timebase,"notify::selected",G_CALLBACK(display_changed),a);
     g_signal_connect(a->position,"value-changed",G_CALLBACK(position_changed),a);
     g_signal_connect(a->trigger,"value-changed",G_CALLBACK(trigger_changed),a);
@@ -1164,6 +1282,74 @@ static void activate(GtkApplication *application, gpointer data)
     g_signal_connect(a->digital_pattern,"changed",G_CALLBACK(settings_text_changed),a);
     g_signal_connect(a->vertical,"value-changed",G_CALLBACK(vertical_changed),a);
     g_signal_connect(zero,"clicked",G_CALLBACK(vertical_reset),a);
+    /* Group the left panel like the original: run, horizontal, trigger, vertical. */
+    {
+        g_object_ref(zero);
+        GtkWidget *panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+        GtkWidget *go=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+        gtk_box_set_homogeneous(GTK_BOX(go),TRUE);
+        GtkWidget *buttons[]={a->run,a->stop};
+        for (int i=0;i<2;i++) {
+            g_object_ref(buttons[i]);
+            gtk_box_remove(GTK_BOX(toolbar),buttons[i]);
+            gtk_box_append(GTK_BOX(go),buttons[i]);
+            g_object_unref(buttons[i]);
+        }
+        gtk_box_append(GTK_BOX(panel),go);
+        struct { const char *title, *caption; GtkWidget *w; } items[]={
+            {NULL,NULL,a->mode},
+            {"Horizontal","Time/div",a->timebase},
+            {NULL,"Sample rate",a->rate},
+            {NULL,NULL,a->rate_hint},
+            {NULL,"Position",a->position},
+            {"Trigger",NULL,a->trigger_source},
+            {NULL,NULL,a->edge},
+            {NULL,"Level (V)",a->trigger},
+            {NULL,NULL,a->position_before},
+            {NULL,NULL,a->stabilize},
+            {NULL,"Digital D7..D0",a->digital_pattern},
+            {"Vertical","V/div",a->scale},
+            {NULL,"View center (V)",a->vertical},
+            {NULL,NULL,zero},
+            {NULL,"Probe",a->probe},
+            {NULL,NULL,a->coupling},
+            {NULL,NULL,a->range_hint},
+        };
+        GtkWidget *group=NULL;
+        for (guint i=0;i<G_N_ELEMENTS(items);i++) {
+            if (items[i].title) {
+                GtkWidget *frame=gtk_frame_new(items[i].title);
+                group=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+                gtk_frame_set_child(GTK_FRAME(frame),group);
+                gtk_box_append(GTK_BOX(panel),frame);
+            }
+            GtkWidget *w=items[i].w, *old=gtk_widget_get_parent(w);
+            g_object_ref(w);
+            gtk_box_remove(GTK_BOX(old),w);
+            if (items[i].caption)
+                gtk_box_append(GTK_BOX(group?group:panel),small_label(items[i].caption));
+            gtk_box_append(GTK_BOX(group?group:panel),w);
+            g_object_unref(w);
+        }
+        g_object_unref(zero);
+        GtkWidget *child;
+        while ((child=gtk_widget_get_first_child(left))) gtk_box_remove(GTK_BOX(left),child);
+        gtk_box_append(GTK_BOX(left),panel);
+        /* Probe and coupling share a row, as in the original. */
+        GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+        gtk_box_set_homogeneous(GTK_BOX(row),TRUE);
+        GtkWidget *vert=gtk_widget_get_parent(a->probe);
+        gtk_box_insert_child_after(GTK_BOX(vert),row,a->probe);
+        GtkWidget *pair[]={a->probe,a->coupling};
+        for (int i=0;i<2;i++) {
+            g_object_ref(pair[i]);
+            gtk_box_remove(GTK_BOX(vert),pair[i]);
+            gtk_box_append(GTK_BOX(row),pair[i]);
+            g_object_unref(pair[i]);
+        }
+        gtk_widget_set_visible(a->rate_hint,FALSE); /* The plot already shows it. */
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(a->rate),0);
+    }
     rescan(NULL,a);
     /* Apply physical voltage values only after probe and instrument calibration
      * establish the legal spin-button ranges. */

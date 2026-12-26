@@ -265,7 +265,10 @@ static int write_registers(mso19_device *d, const struct reg_value *ops, size_t 
     uint8_t frame[5 + 2 * 16 + 1] = {0x40, 0x4c, 0x44, 0x53, 0x7e};
     if (!d || d->fd < 0 || !ops || !n || n > 16) { errno = EINVAL; return -1; }
     for (size_t i = 0; i < n; i++) {
-        uint16_t word = mso19_encode_register(ops[i].reg, ops[i].value);
+        uint8_t value = ops[i].value;
+        /* Vendor software: register 14 bit 7 set = DC, clear = AC. */
+        if (ops[i].reg == 14 && d->ac_coupling) value &= 0x7f;
+        uint16_t word = mso19_encode_register(ops[i].reg, value);
         frame[5 + 2*i] = (uint8_t)(word >> 8);
         frame[6 + 2*i] = (uint8_t)word;
     }
