@@ -32,25 +32,23 @@ by this firmware. Leave the JRLC measurement circuit disconnected from
 the signal output.
 
 For the analog input, use physical 10x attenuation and select 10x in mso19;
-our current centered ADC range is only about +/-2.2 V at 1x. Select the
-100 mV (at 1x) vertical scale, which gives 1 V/div at 10x. Do not just
+our current centered ADC range is only about +/-2.2 V at 1x. Select
+1 V/div (the current GUI expresses V/div at the probe tip). Do not just
 select software 10x without matching physical attenuation. If a 10x probe
 is unavailable, test digital only first.
 
-Run mso19. At nominal 1 MS/s, expect approximately 500 samples per
-half-cycle, 1000 samples per period. Expect D0 to be high during the
+Run mso19. At the measured 500 kS/s setting, expect approximately 250 samples per
+half-cycle, 500 samples per period for a 1 kHz square wave. Expect D0 to be high during the
 analog high plateau and low during its low plateau. The internal HFINTOSC
 has tolerance, so this is a functional timing check, not a traceable
-frequency calibration. Digital threshold and trigger behavior still need
-physical validation.
+frequency calibration. D0 triggering has been observed on the bench; other channels and threshold settings still need validation.
 
 Timer0 uses Fosc/4 divided by 16 with 250 counts per output toggle.
 The CPU does not generate the signal in software.
 Reference: Microchip DS40001985B, sections 16 and 18,
 https://ww1.microchip.com/downloads/en/DeviceDoc/40001985B.pdf
 
-XC8 and the device pack are unavailable in the packaging environment;
-target compilation and physical operation await first test on the i5.
+The owner compiled and ran the square generator on the i5; the reference frequency measured 1002 Hz on a Fluke 179.
 
 ## DAC triangle / sine test (dacgen)
 
@@ -90,7 +88,6 @@ low during the decreasing half-cycle. Visible quantization steps are
 expected. This is an electrical instrumentation signal, not an audio output.
 
 The host test validates both waveform tables, code range and phase sequence.
-XC8 and the actual PIC are not available here; register configuration and
-DAC settling with the probe connected still need a bench check. See
+The owner has built and operated the DAC generator on the real PIC. The exact DAC settling and voltage accuracy still require characterization. See
 Microchip DS40001985B, Table 3 and sections 7.7.11, 18, 33, and 40.4.10:
 https://ww1.microchip.com/downloads/en/DeviceDoc/40001985B.pdf

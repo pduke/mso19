@@ -9,9 +9,12 @@
 /* Do not reorder dropdown choices without migrating this file format. */
 #define FIELDS(X) \
     X(probe,0,1,0) X(scale,0,11,6) X(edge,0,1,0) \
-    X(timebase,0,10,5) X(rate,0,7,0) \
+    X(timebase,0,17,5) X(rate,0,13,0) \
     X(trigger_cv,-6000,6000,0) X(center_cv,-6000,6000,0) X(position,0,100,50) X(stabilize,0,1,1) \
-    X(trigger_source,0,1,0) X(trigger_mode,0,2,0) X(trigger_pre,0,2,1) \
+    X(trigger_source,0,1,0) X(trigger_mode,0,2,0) X(trigger_pre,0,3,1) \
+    X(dc_trigger_cv,-6000,6000,0) X(coupling,0,1,0) X(view_mode,0,2,0) X(trigger_sample,0,1020,0) \
+    X(cursor_pick,0,1,0) X(cursor_ax,0,10000,3000) X(cursor_bx,0,10000,7000) \
+    X(cursor_ay,0,10000,2500) X(cursor_by,0,10000,7500) \
     X(width,500,10000,1080) X(height,320,10000,780) X(maximized,0,1,0)
 
 void scope_settings_defaults(scope_settings *s)
@@ -29,7 +32,7 @@ static int pattern_valid(const char *s)
     int selected=0;
     for (int i=0;i<8;i++) {
         if (s[i]=='0' || s[i]=='1') selected=1;
-        else if (s[i]!='X') return 0;
+        else if (s[i]!='X' && s[i]!='x') return 0;
     }
     return selected;
 }

@@ -120,7 +120,7 @@ print("PASS: statistics formatter on 1024 known samples")
 # New centered position: 503 = 0x01f7. Configuration must occur only once.
 CENTERED = bytes.fromhex("40 4c 44 53 7e 43 40 44 42 45 40 36 3f 37 37 48 41 4b 44 7e")
 DC = bytes.fromhex("40 4c 44 53 7e 2e 50 7e")
-def auto_test(mode="auto", config=CENTERED, clock=CLOCK, extra=(), switch_clock=None, busy=False, switch_trigger=None, trigger_failure=None):
+def auto_test(mode="auto", config=CENTERED, clock=CLOCK, extra=(), switch_clock=None, busy=False, switch_trigger=None, trigger_failure=None, switch_position=None, position_failure=None, slow_wait=False, cancel=False):
     master, slave = pty.openpty()
     proc = subprocess.Popen(["./tests/transport", os.ttyname(slave), mode, *extra],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -133,6 +133,19 @@ def auto_test(mode="auto", config=CENTERED, clock=CLOCK, extra=(), switch_clock=
         for expected in (clock, DAC, LOGIC, config, DC, ARM):
             actual = frame(master, len(expected))
             assert actual == expected, (actual.hex(), expected.hex())
+        if cancel:
+            assert frame(master,10)==bytes.fromhex("40 4c 44 53 7e 2e 51 2e 50 7e")
+            stdout,stderr=proc.communicate(timeout=3)
+            assert (proc.returncode,stdout.strip())==(1,f"errno {errno.ECANCELED}"),(stdout,stderr)
+            print("PASS: cancellation resets controller before returning")
+            return
+        if slow_wait:
+            # Keep returning triggered-but-filling for longer than the 500 ms
+            # serial timeout. The acquisition deadline is separate.
+            deadline=time.monotonic()+.7
+            while time.monotonic()<deadline:
+                assert frame(master)==STATUS
+                os.write(master,b"\x35")
         assert frame(master) == STATUS
         os.write(master, b"\x36")
         assert frame(master) == BUFFER
@@ -169,6 +182,26 @@ def auto_test(mode="auto", config=CENTERED, clock=CLOCK, extra=(), switch_clock=
                 assert (proc.returncode,stdout.strip())==(1,f"frame 1 forced=0\nerrno {expected}"),(stdout,stderr)
                 assert not select.select([master],[],[],0)[0]
                 print("PASS: trigger change refuses unexpected",trigger_failure,"status")
+                return
+        if position_failure=="invalid":
+            stdout,stderr=proc.communicate(timeout=3)
+            assert (proc.returncode,stdout.strip())==(1,f"frame 1 forced=0\nerrno {errno.EINVAL}"),(stdout,stderr)
+            assert not select.select([master],[],[],0)[0]
+            print("PASS: position outside verified range rejected without writing")
+            return
+        if switch_position is not None:
+            assert frame(master)==STATUS
+            os.write(master,b"\x34" if position_failure=="busy" else b"\x31")
+            if position_failure!="busy":
+                assert frame(master,len(switch_position))==switch_position
+                assert frame(master)==STATUS
+                os.write(master,b"\x34" if position_failure=="final" else b"\x31")
+            if position_failure:
+                expected=errno.EBUSY if position_failure=="busy" else errno.EPROTO
+                stdout,stderr=proc.communicate(timeout=3)
+                assert (proc.returncode,stdout.strip())==(1,f"frame 1 forced=0\nerrno {expected}"),(stdout,stderr)
+                assert not select.select([master],[],[],0)[0]
+                print("PASS: position change refuses unexpected",position_failure,"status")
                 return
         # Second frame: arm directly, with no reset or DAC writes.
         assert frame(master, len(ARM)) == ARM
@@ -214,6 +247,20 @@ auto_test("trigger",switch_trigger=TRIGGER_CHANGE,trigger_failure="busy")
 auto_test("trigger",switch_trigger=TRIGGER_CHANGE,trigger_failure="final")
 auto_test("trigger-invalid",trigger_failure="invalid")
 auto_test("switch-both",switch_clock=bytes.fromhex("40 4c 44 53 7e 49 4f 3a 26 7e"),switch_trigger=TRIGGER_CHANGE)
+# Position 650 = 0x028a: only registers 7/8.
+POSITION_CHANGE=bytes.fromhex("40 4c 44 53 7e 27 4a 48 42 7e")
+auto_test("position",switch_position=POSITION_CHANGE)
+auto_test("position",switch_position=POSITION_CHANGE,position_failure="busy")
+auto_test("position",switch_position=POSITION_CHANGE,position_failure="final")
+auto_test("position-invalid",position_failure="invalid")
+# 1020 = 0x03fc, register 7 value fc -> 0x373c; register 8 value 03 -> 0x4843.
+auto_test("position-edge",switch_position=bytes.fromhex("40 4c 44 53 7e 37 3c 48 43 7e"))
+# Slow clock uses the same 0x9f0e word as 10 kS/s, but R15 bit 5 set.
+SLOW100=bytes.fromhex("40 4c 44 53 7e 29 5f 4a 4e 4f 20 7e")
+auto_test("rate",clock=SLOW100,extra=("100",),slow_wait=True)
+auto_test("switch",extra=("100",),switch_clock=SLOW100)
+auto_test("switch-from-slow",clock=SLOW100,switch_clock=bytes.fromhex("40 4c 44 53 7e 49 4f 3a 26 4f 40 7e"))
+auto_test("cancel",clock=SLOW100,cancel=True)
 # Additional slower clocks remain provisional on hardware.
 for rate, packet in [
     (100000, "40 4c 44 53 7e 49 4f 3a 26 7e"),

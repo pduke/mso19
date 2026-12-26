@@ -1,4 +1,4 @@
-# Protocol notes — initial release
+# MSO-19 protocol reference
 
 Reference for packet/register descriptions:
 https://www.sigrok.org/wiki/Link_Instruments_MSO-19
@@ -13,37 +13,59 @@ https://github.com/tkrmnz/mso19fcgi
 The implementation is written independently from protocol descriptions; no
 third-party driver source has been included.
 
-## Hardware observation
+## Current implementation (v0.3.7)
 
-On Debian 12, an MSO-19.2 identified as 3195:f190, device revision 3.20,
-bound to cp210x as /dev/ttyUSB0. A manual 460800 8N1 XON/XOFF status command
-returned 0x21. Version 0.1.0 was then physically verified: list, info and status returned the expected identity and 0x21.
+The tested MSO-19.2 identifies as USB 3195:f190, model 6/revision 0, serial 000799. On Debian 12 the cp210x driver exposes it as a serial device. The library configures 460800 baud, 8N1, software flow control disabled.
 
-Default acquisition-bank status query: 40 4C 44 53 7E 22 40 7E.
-The observed status word 0x2240 differs from the historical encoding for
-register 2, value 0 (0x4240). The exact working frame is retained; it decodes
-as value 0x80 by the historical formula. Do not assume that variant for
-other registers.
-Sample buffer request (documented encoding, not hardware-tested):
-40 4C 44 53 7E 41 40 7E.
-A status nibble 6 denotes data ready, nibble 1 idle; extended status bit
-interpretations are not yet confirmed for revision 3.20.
+- Status request: `40 4C 44 53 7E 42 40 7E` (register 2, zero data).
+- Sample buffer request: `40 4C 44 53 7E 41 40 7E` (register 1, zero data).
+- A low status nibble 1 denotes idle; 6 denotes data ready. Persistent acquisition also examines the low five bits for normal-trigger ready.
+- A capture consists of 1024 simultaneous records (3072 bytes) containing a raw 10-bit analog code and eight digital bits. Bit 6 is a data marker in each byte, bit 7 ignored. Analog code decreases as input voltage increases. USB serial metadata contains calibration and board identification.
 
-Protocol reports 1024 records (3072 bytes). Each record contains a raw
-10-bit analog code and eight simultaneous digital bits. Bit 6 is a data marker
-in each byte, bit 7 ignored. Raw codes are not calibrated voltage values.
-The USB serial encodes calibration and model/revision metadata; field splitting
-is supported, but the physical conversion and revision-specific interpretation
-remain to be verified.
+### Acquisition bank registers used
 
-## Roadmap
-1. Confirm physical library status and identification.
-2. Verify acquisition-control registers, safe defaults and capture timing for MSO-19.2.
-3. Implement a software-triggered capture with inputs disconnected, validate data
-   against known signals, then verify calibration and sample rates.
-4. GTK4 waveform display: analog and eight logic channels.
-5. I2C, SPI, UART decoding; triggering; pattern generator and TDR after validation.
-6. Packaging and public release.
+| Register | Current use |
+|---|---|
+| 1 | Sample buffer request |
+| 2 | Status request |
+| 3–4 | Trigger configuration word, low then high byte |
+| 5–6 | Logic pattern and ignore mask |
+| 7–8 | Raw trigger position, low then high byte (3–1020) |
+| 9–10 | Sample clock word, high then low byte |
+| 11 | Initial pulse-width value 4 (not user-adjustable) |
+| 12–13 | DAC command, high then low byte |
+| 14 | Acquisition control, reset, DAC load and arm/force operations |
+| 15 | Bank selection; bit 5 enables experimental slow mode in bank 0 |
+
+Live clock, analog trigger and raw position writes are serialized between records and check idle before and after each change. The digital trigger uses registers 5/6 and the trigger word; 1 bits in the ignore mask indicate don't-care inputs. The driver does not program output modes or persistent calibration.
+
+### Current clock table
+
+Effective rates refer to the tested MSO-19.2 implementation, not universal rates for all revisions.
+
+| Mode | S/s | Clock word | Evidence |
+|---|---:|---|---|
+| Fast | 1000000 | 0362 | Visually checked |
+| Fast | 500000 | 03c6 | Measured ~499497 S/s |
+| Fast | 250000 | 078e | Visually checked |
+| Fast | 200000 | 07f2 | Provisional |
+| Fast | 100000 | 0fe6 | Visually checked |
+| Fast | 50000 | 1fce | Provisional |
+| Fast | 25000 | 3f9e | Provisional |
+| Fast | 20000 | 4f86 | Provisional |
+| Fast | 10000 | 9f0e | Provisional |
+| Slow | 5000 | 03c6 | Provisional |
+| Slow | 2500 | 078e | Provisional |
+| Slow | 1000 | 0fe6 | Provisional |
+| Slow | 500 | 1fce | Provisional |
+| Slow | 250 | 3f9e | Provisional |
+| Slow | 100 | 9f0e | Provisional |
+
+See [Testing](TESTING.md) for the verification procedure and [Roadmap](ROADMAP.md) for planned protocol work.
+
+## Historical investigation notes
+
+The following sections describe the evolving work, not necessarily current code. The first manual serial communication used XON/XOFF and returned 0x21 with status frame `40 4C 44 53 7E 22 40 7E`. The 0x2240 word encodes register 2/value 0x80 under the historical formula. That variant was superseded by the zero-data request in v0.1.3.
 
 ## Version 0.1.1: experimental capture
 The historical clock table maps 0x0362 to nominal 1 MS/s with slow mode off.
@@ -118,3 +140,41 @@ Clock word    Legacy label     MSO-19.2 rate
 
 No other setup register changes between these settings. Test each rate
 against the known-frequency signal before treating it as calibrated.
+
+## 0.3.5 live position candidate
+
+The existing documented acquisition-position registers 7 (low byte) and
+8 (high byte) are now changed only between complete records. The setter
+checks idle status, writes just both position bytes, pauses 10 ms, and
+checks idle status again. At that version, unsupported positions outside 205–819 were rejected (superseded by 3–1020 in 0.3.6)
+without I/O; uncertain controller state invalidates the current configuration.
+PTY simulation verifies exact bytes for sample 650 (0x028a), no extra reset
+or DAC traffic, busy/final status rejection and range validation.
+At that checkpoint this sequence was not yet physically verified; no newly inferred registers
+or output settings are used.
+
+## 0.3.6 slow mode (experimental)
+
+The owner's previously supplied mso19-vendor-main.c, CalcRateMSBLSB(),
+provides six active slow settings. It selects bank 0 with register 15
+bit 5 set. The vendor sample intervals are 0.1, 0.2, 0.5, 1, 2, and
+5 milliseconds, with clock words 03c6, 078e, 0fe6, 1fce, 3f9e, and 9f0e
+respectively. Applying the existing board's measured factor-of-two yields
+estimated effective rates of 5000, 2500, 1000, 500, 250, and 100 S/s.
+The slow divisor itself and all slow timing values remain bench unverified.
+The vendor's 10 ms setting is commented out; we do not program it.
+The older sigrok notes also identify R15 bit 5 as the likely slow-mode bit:
+https://sigrok.org/wiki/Link_Instruments_MSO-19
+
+Live clock writes include R15 when crossing the slow/fast boundary. Startup
+reset selects bank 0, then the slow clock configuration sets R15=0x20 if
+needed. Register 15 bank bits stay zero. The capture-level deadline allows
+two nominal buffers plus the ordinary transaction timeout; the serial
+transaction deadline is unchanged. Cancellation writes the existing
+reset-FSM and enable-ADC sequence, and returns ECANCELED. Hardware validation
+of cancellation, rates and slow normal/auto triggers remains necessary.
+
+Expanded raw trigger position range 3–1020 preserves a small pipeline margin.
+The vendor ConfigureTriggerPosition adds 3 to normal-rate positions; the
+driver retains the existing raw-position convention and does not try to
+apply a second undocumented offset. All writes still use the idle checks.

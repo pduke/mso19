@@ -285,7 +285,7 @@ static void pause_ms(unsigned ms)
 }
 
 static int configure_capture(mso19_device *d, unsigned dac_offset,
-                         unsigned trigger_pos, unsigned trigger_word, unsigned clock_word, mso19_capture_report *r)
+                         unsigned trigger_pos, unsigned trigger_word, unsigned clock_word, unsigned slow, mso19_capture_report *r)
 {
     if (!d || d->fd < 0 || !r || dac_offset > 1023) {
         errno = EINVAL; return -1;
@@ -311,9 +311,9 @@ static int configure_capture(mso19_device *d, unsigned dac_offset,
 
     /* Keep configuration in the acquisition bank. The default 0x03c6
      * clock setting measured 500 kS/s on the physical MSO-19.2. */
-    const struct reg_value clock[] = {{9, (uint8_t)(clock_word >> 8)}, {10, (uint8_t)clock_word}};
+    const struct reg_value clock[] = {{9, (uint8_t)(clock_word >> 8)}, {10, (uint8_t)clock_word}, {15,0x20}};
     r->stage = "configure sample clock";
-    if (write_registers(d, clock, sizeof clock / sizeof clock[0]) < 0) return -1;
+    if (write_registers(d, clock, slow?3:2) < 0) return -1;
     const struct reg_value dac[] = {
         {12, (uint8_t)(dac_offset >> 8)}, {13, (uint8_t)dac_offset},
         {14, 0x30}
@@ -354,10 +354,22 @@ static int acquire_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
     r->stage = "wait for acquisition";
     int64_t start = now_ms();
     if (start < 0) return -1;
+    /* A slow record can take more than ten seconds. Keep the ordinary
+     * per-transaction timeout; only extend the overall acquisition deadline. */
+    int64_t capture_timeout=d->timeout_ms;
+    if (d->sample_rate && d->sample_rate<10000)
+        capture_timeout+=(1000LL*MSO19_SAMPLES+d->sample_rate-1)/d->sample_rate*2;
     while (1) {
+        if (d->cancel_capture && d->cancel_capture(d->cancel_data)) {
+            const struct reg_value cancel[]={{14,0x91},{14,0x90}};
+            r->stage="cancel acquisition";
+            if (write_registers(d,cancel,2)<0) return -1;
+            errno=ECANCELED;
+            return -1;
+        }
         int64_t now = now_ms();
         if (now < 0) return -1;
-        if (now - start >= d->timeout_ms) { errno = ETIMEDOUT; return -1; }
+        if (now - start >= capture_timeout) { errno = ETIMEDOUT; return -1; }
         if (mso19_status(d, &r->last_status) < 0) return -1;
         r->polls++;
         if ((r->last_status & 0xf) == 6) {
@@ -394,7 +406,8 @@ int mso19_capture_1mhz(mso19_device *d, unsigned dac_offset,
                        mso19_capture_report *r)
 {
     if (!samples) { errno = EINVAL; return -1; }
-    if (configure_capture(d, dac_offset, 0, 512, 0x03c6, r) < 0) return -1;
+    if (configure_capture(d, dac_offset, 0, 512, 0x03c6, 0, r) < 0) return -1;
+    d->sample_rate=MSO19_DEFAULT_RATE;
     return acquire_capture(d, samples, r, 0);
 }
 
@@ -414,6 +427,15 @@ int mso19_prepare_auto_edge(mso19_device *d, unsigned dac_offset,
 static int rate_clock_word(unsigned sample_rate, unsigned *clock_word)
 {
     switch (sample_rate) {
+    /* Vendor CalcRateMSBLSB slow-clock words. Effective MSO-19.2 rates
+     * assume the same factor-of-two observed at normal clock rates;
+     * these slow values are estimates pending a physical timing check. */
+    case 100: *clock_word = 0x9f0e; break;
+    case 250: *clock_word = 0x3f9e; break;
+    case 500: *clock_word = 0x1fce; break;
+    case 1000: *clock_word = 0x0fe6; break;
+    case 2500: *clock_word = 0x078e; break;
+    case 5000: *clock_word = 0x03c6; break;
     case 10000: *clock_word = 0x9f0e; break; /* provisional */
     case 25000: *clock_word = 0x3f9e; break; /* provisional */
     case 50000: *clock_word = 0x1fce; break; /* provisional */
@@ -441,13 +463,14 @@ int mso19_prepare_auto_rate(mso19_device *d, unsigned dac_offset,
      * Keep the same centered trigger position for these initial clock settings. */
     unsigned word = raw_threshold | (falling ? 0x400u : 0u);
     if (configure_capture(d, dac_offset,
-                          d->trigger_position ? d->trigger_position : 503, word, clock_word, r) < 0) return -1;
+                          d->trigger_position ? d->trigger_position : 503, word, clock_word, sample_rate<10000, r) < 0) return -1;
     const struct reg_value dc[] = {{14, 0x90}};
     r->stage = "enable DC coupling before settling";
     if (write_registers(d, dc, sizeof dc / sizeof dc[0]) < 0) return -1;
     /* One initial settle, based on the successful 2-second bench test.
      * No such delay or DAC writes between waveform acquisitions. */
     pause_ms(2000);
+    d->sample_rate=sample_rate;
     d->auto_configured = 1;
     r->stage = "auto configuration complete";
     return 0;
@@ -469,9 +492,11 @@ int mso19_auto_set_rate(mso19_device *d, unsigned sample_rate,
     if ((r->initial_status & 0xf) != 1) {
         errno = EBUSY; goto fail;
     }
-    const struct reg_value clock[] = {{9, (uint8_t)(word >> 8)}, {10, (uint8_t)word}};
+    const struct reg_value clock[] = {{9, (uint8_t)(word >> 8)}, {10, (uint8_t)word},
+                                       {15, sample_rate<10000?0x20:0x00}};
+    int mode_change=(d->sample_rate<10000)!=(sample_rate<10000);
     r->stage = "change sample clock";
-    if (write_registers(d, clock, sizeof clock / sizeof clock[0]) < 0) goto fail;
+    if (write_registers(d, clock, mode_change?3:2) < 0) goto fail;
     /* Brief settling interval after changing only the divider. */
     pause_ms(30);
     r->stage = "clock change final status";
@@ -480,7 +505,38 @@ int mso19_auto_set_rate(mso19_device *d, unsigned sample_rate,
     if ((r->last_status & 0xf) != 1) {
         errno = EPROTO; goto fail;
     }
+    d->sample_rate=sample_rate;
     r->stage = "sample clock changed";
+    return 0;
+fail:
+    d->auto_configured = 0;
+    return -1;
+}
+
+int mso19_auto_set_position(mso19_device *d, unsigned position,
+                            mso19_capture_report *r)
+{
+    if (!d || d->fd < 0 || !d->auto_configured || !r ||
+        position < 3 || position > 1020) {
+        errno = EINVAL;
+        return -1;
+    }
+    memset(r, 0, sizeof *r);
+    r->stage = "position change initial status";
+    if (mso19_status(d, &r->initial_status) < 0) goto fail;
+    r->initial_valid = 1;
+    if ((r->initial_status & 0xf) != 1) { errno = EBUSY; goto fail; }
+    const struct reg_value regs[] = {{7, (uint8_t)position},
+                                     {8, (uint8_t)(position >> 8)}};
+    r->stage = "change trigger position";
+    if (write_registers(d, regs, sizeof regs / sizeof regs[0]) < 0) goto fail;
+    pause_ms(10);
+    r->stage = "position change final status";
+    if (mso19_status(d, &r->last_status) < 0) goto fail;
+    r->polls = 1;
+    if ((r->last_status & 0xf) != 1) { errno = EPROTO; goto fail; }
+    d->trigger_position = position;
+    r->stage = "trigger position changed";
     return 0;
 fail:
     d->auto_configured = 0;

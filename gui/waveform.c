@@ -34,7 +34,7 @@ unsigned waveform_auto_rate(double time_div_us)
 {
     /* As the vendor software does: 100 samples per division, so ten
      * divisions use 1000 of the 1024 samples. Faster settings zoom. */
-    static const unsigned rates[] = {1000000, 500000, 200000, 100000, 50000, 20000, 10000};
+    static const unsigned rates[] = {1000000, 500000, 200000, 100000, 50000, 20000, 10000, 5000, 2500, 1000, 500, 250, 100};
     if (!(time_div_us > 0)) return MSO19_DEFAULT_RATE;
     for (size_t i = 0; i < sizeof rates / sizeof *rates; ++i)
         if (rates[i] * time_div_us <= 100.0e6 * 1.000001)
@@ -137,8 +137,13 @@ waveform_edge waveform_find_edge(const mso19_sample samples[MSO19_SAMPLES],
 
 waveform_view waveform_align_view(waveform_view view, unsigned rate, waveform_edge edge)
 {
+    return waveform_align_position(view, rate, edge, (MSO19_SAMPLES-1)/2.0);
+}
+
+waveform_view waveform_align_position(waveform_view view, unsigned rate,
+                                      waveform_edge edge, double target)
+{
     if (edge.found && rate) {
-        double target=(MSO19_SAMPLES-1)/2.0;
         double start=view.start_us+(edge.index-target)*1000000.0/rate;
         /* A window that fits inside the record must stay inside it,
          * or the ends of the trace blink on and off. */
@@ -150,6 +155,24 @@ waveform_view waveform_align_view(waveform_view view, unsigned rate, waveform_ed
         view.start_us=start;
     }
     return view;
+}
+
+double waveform_cursor_time(waveform_view view, double fraction, double trigger_us)
+{
+    return view.start_us + view.span_us * fraction - trigger_us;
+}
+
+double waveform_cursor_voltage(double fraction, double center_volts, double volts_per_div)
+{
+    return center_volts + (0.5 - fraction) * 8.0 * volts_per_div;
+}
+
+unsigned waveform_cursor_position(waveform_view view, unsigned rate, double fraction)
+{
+    double sample = waveform_cursor_time(view, fraction, 0) * rate / 1000000.0;
+    if (!(sample >= 3)) return 3;
+    if (sample > 1020) return 1020;
+    return (unsigned)(sample + 0.5);
 }
 
 void waveform_measure(const mso19_sample samples[MSO19_SAMPLES],

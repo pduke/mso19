@@ -41,6 +41,12 @@ waveform_edge waveform_find_edge(const mso19_sample samples[MSO19_SAMPLES],
 /* Translate the viewport only; never rotate, repeat or invent samples. */
 waveform_view waveform_align_view(waveform_view view, unsigned sample_rate,
                                   waveform_edge edge);
+/* Cursor geometry: normalized plot locations, actual record time/voltage. */
+double waveform_cursor_time(waveform_view view, double fraction, double trigger_us);
+double waveform_cursor_voltage(double fraction, double center_volts, double volts_per_div);
+unsigned waveform_cursor_position(waveform_view view, unsigned rate, double fraction);
+waveform_view waveform_align_position(waveform_view view, unsigned rate,
+                                      waveform_edge edge, double target);
 void waveform_measure(const mso19_sample samples[MSO19_SAMPLES],
                       unsigned vbit_raw, unsigned probe, waveform_stats *stats);
 /* 1 if at least one full period was found. */

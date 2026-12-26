@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MSO19_VERSION "0.3.4"
+#define MSO19_VERSION "0.3.7"
 #define MSO19_SAMPLES 1024u
 /* Bench-checked on model 6/rev 0. Other supported rates are provisional. */
 #define MSO19_DEFAULT_RATE 500000u
@@ -27,7 +27,10 @@ typedef struct {
 typedef struct {
     int fd;
     int ac_coupling; /* nonzero clears the DC bit in register 14 */
-    unsigned trigger_position; /* samples kept before trigger; 0 = 503 */
+    unsigned trigger_position; /* raw acquisition position; 0 = 503 */
+    unsigned sample_rate; /* requested clock estimate */
+    int (*cancel_capture)(void *); /* optional cooperative acquisition cancellation */
+    void *cancel_data;
     int timeout_ms;
     int auto_configured;
 } mso19_device;
@@ -82,6 +85,10 @@ int mso19_auto_set_rate(mso19_device *device, unsigned sample_rate,
                         mso19_capture_report *report);
 /* Change analog threshold and edge only, between completed auto captures.
  * Same idle checks and failure recovery as mso19_auto_set_rate. */
+/* Change only the verified acquisition position registers while idle.
+ * Live range 3–1020 reserves a few samples for hardware latency. */
+int mso19_auto_set_position(mso19_device *device, unsigned position,
+                            mso19_capture_report *report);
 int mso19_auto_set_trigger(mso19_device *device, unsigned raw_threshold, int falling,
                            mso19_capture_report *report);
 /* Digital pattern: pattern bit i corresponds to D(i); ignore_mask bit i=1

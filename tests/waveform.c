@@ -24,6 +24,12 @@ int main(void)
     assert(waveform_auto_rate(500)==200000);
     assert(waveform_auto_rate(2000)==50000);
     assert(waveform_auto_rate(10000)==10000);
+    assert(waveform_auto_rate(20000)==5000);
+    assert(waveform_auto_rate(100000)==1000);
+    assert(waveform_auto_rate(1000000)==100);
+    assert(waveform_auto_rate(2000000)==100);
+    assert(waveform_view_has_data(waveform_viewport(100,1000000,50)));
+    assert(!waveform_view_has_data(waveform_viewport(100,2000000,50)));
     assert(waveform_auto_rate_stable(0)==500000);
     assert(waveform_auto_rate_stable(10)==1000000);
     assert(waveform_auto_rate_stable(200)==500000);
@@ -63,6 +69,19 @@ int main(void)
         assert(waveform_frequency(q,500000,&hz,&duty));
         assert(fabs(hz-1000.0)<0.01 && fabs(duty-25.0)<0.01);
     }
+    /* Cursor positions are independent of the trigger reference and amplitude. */
+    waveform_view cv=waveform_viewport(500000,0,50);
+    double tref=cv.start_us+cv.span_us*.5;
+    assert(fabs(waveform_cursor_time(cv,.5,tref))<1e-9);
+    double delta=waveform_cursor_time(cv,.3,tref)-waveform_cursor_time(cv,.7,tref);
+    assert(fabs(delta-(waveform_cursor_time(cv,.3,100)-waveform_cursor_time(cv,.7,100)))<1e-9);
+    assert(fabs(waveform_cursor_voltage(.25,1,.5)-2)<1e-9);
+    assert(fabs(waveform_cursor_voltage(.25,1,1)-3)<1e-9);
+    assert(waveform_cursor_position(cv,500000,0)==3);
+    assert(waveform_cursor_position(cv,500000,1)==1020);
+    assert(waveform_cursor_position(cv,500000,.5)==512);
+    waveform_view custom=waveform_align_position(cv,500000,(waveform_edge){1,680},650);
+    assert(fabs(custom.start_us-60)<1e-9);
     waveform_view limited=waveform_guarded_viewport(50000,2000,0);
     assert(waveform_guarded_pan_span(limited)==0);
     assert(waveform_view_has_data(waveform_align_view(limited,50000,(waveform_edge){1,600})));

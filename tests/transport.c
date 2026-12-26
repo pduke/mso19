@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+static int cancel_now(void *unused) { (void)unused; return 1; }
 int main(int argc, char **argv)
 {
     if ((argc != 3 && argc != 4) || ((!strcmp(argv[2],"rate") || !strcmp(argv[2],"switch")) && argc != 4)) return 2;
@@ -10,15 +11,17 @@ int main(int argc, char **argv)
     if (mso19_open(&d, argv[1], 500) < 0) { perror("open"); return 2; }
     int rc = 0;
     if (!strcmp(argv[2], "auto") || !strcmp(argv[2], "edge") || !strcmp(argv[2], "rate") || !strcmp(argv[2], "switch") || !strcmp(argv[2], "trigger") ||
-        !strcmp(argv[2], "trigger-invalid") || !strcmp(argv[2], "switch-both")) {
+        !strcmp(argv[2], "trigger-invalid") || !strcmp(argv[2], "switch-both") || !strcmp(argv[2], "position") || !strcmp(argv[2], "position-invalid") || !strcmp(argv[2], "position-edge") || !strcmp(argv[2], "switch-from-slow") || !strcmp(argv[2], "cancel")) {
         mso19_capture_report r;
         mso19_sample samples[MSO19_SAMPLES];
         if (!strcmp(argv[2], "rate"))
             rc = mso19_prepare_auto_rate(&d,344,512,0,(unsigned)strtoul(argv[3],NULL,10),&r);
+        else if (!strcmp(argv[2], "switch-from-slow") || !strcmp(argv[2], "cancel"))
+            rc=mso19_prepare_auto_rate(&d,344,512,0,100,&r);
         else if (!strcmp(argv[2], "edge")) rc = mso19_prepare_auto_edge(&d,344,475,1,&r);
         else rc = mso19_prepare_auto(&d,344,&r);
         for (unsigned n = 0; n < 2 && !rc; n++) {
-            if (n == 1 && (!strcmp(argv[2], "switch") || !strcmp(argv[2], "switch-both"))) {
+            if (n == 1 && (!strcmp(argv[2], "switch") || !strcmp(argv[2], "switch-both") || !strcmp(argv[2], "switch-from-slow"))) {
                 rc = mso19_auto_set_rate(&d,argc==4?(unsigned)strtoul(argv[3],NULL,10):100000,&r);
                 if (rc) break;
             }
@@ -30,6 +33,13 @@ int main(int argc, char **argv)
                 rc=mso19_auto_set_trigger(&d,1024,0,&r);
                 if (rc) break;
             }
+            if (n==1 && (!strcmp(argv[2],"position") || !strcmp(argv[2],"position-invalid") || !strcmp(argv[2],"position-edge"))) {
+                unsigned position=!strcmp(argv[2],"position-invalid")?2:!strcmp(argv[2],"position-edge")?1020:650;
+                rc=mso19_auto_set_position(&d,position,&r);
+                if (rc) break;
+                if (d.trigger_position!=position) return 3;
+            }
+            if (!strcmp(argv[2],"cancel")) d.cancel_capture=cancel_now;
             rc = mso19_auto_capture(&d, samples, &r);
             if (!rc) {
                 for (unsigned j = 0; j < MSO19_SAMPLES; j++) {

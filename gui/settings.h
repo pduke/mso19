@@ -8,6 +8,8 @@ typedef struct {
     int trigger_cv, center_cv, position, stabilize;
     int width, height, maximized;
     int trigger_source, trigger_mode, trigger_pre;
+    int coupling, view_mode, trigger_sample, dc_trigger_cv;
+    int cursor_ax, cursor_bx, cursor_ay, cursor_by, cursor_pick;
     char digital_pattern[9];
     char serial[20];
 } scope_settings;

@@ -1,0 +1,187 @@
+# MSO-19 for Linux — User guide
+
+Applies to v0.3.7. This guide describes implemented controls, not the planned Setup or Autosetup features. See the [roadmap](ROADMAP.md) for remaining work.
+
+## 1. Getting started
+
+Build using the instructions in [README](../README.md). Connect the instrument via USB, close any other MSO client and launch:
+
+```sh
+./mso19
+```
+
+The device selector shows detected MSO-19 instruments. **Scan** refreshes the list. Choose the correct instrument and connect a known low-voltage test signal using the appropriate physical probe and circuit ground. Consult the instrument's own input specifications; the displayed scale is a measurement range, not an electrical protection rating. Do not connect unknown or hazardous voltages.
+
+Select the software probe factor to match the actual probe (1× or 10×). Changing a software factor does not provide physical attenuation. Set a useful V/div and view center, begin with **Auto** sample rate and trigger mode, and press **Run**. Choose **Stop** to hold the displayed record.
+
+### Example: the development bench signal
+
+The existing PIC16F18446 test generator provides an approximately 250 Hz triangle on analog DAC output and a synchronized square wave on D0. See the [test generator guide](../testgen/pic16f18446/README.md) for the physical setup. If the generator is already running, there is no need to reprogram it.
+
+Suggested initial GUI settings for this known 0–3.3 V signal, with the physical 10× probe already connected:
+
+| Control | Starting value |
+|---|---|
+| Display | MSO |
+| Probe | 10× |
+| Coupling | DC |
+| V/div | 500 mV or 1 V |
+| View center | Approximately +1.6 V |
+| Time/div | 1 ms/div |
+| Sample rate | Auto |
+| Trigger source | Analog edge |
+| Edge | Rising |
+| Trigger level | Approximately +1.6 V |
+| Trigger mode | Auto |
+| Trigger position | Pre 50% |
+
+Expect about two to three triangle periods across a 10 ms-wide plot. The 10-bit acquisition data and the PIC's 5-bit DAC can make individual steps visible. A trial current waveform screenshot from the owner's v0.3.7 build reported 250.6 Hz, 3.3082 Vpp and 49.8% duty; this is a functional example, not a traceable calibration.
+
+## 2. Display and acquisition
+
+The toolbar selects one of three views:
+
+| View | Description |
+|---|---|
+| MSO | Analog waveform above eight synchronized logic channels |
+| Scope | Analog waveform across the full plotting area |
+| Digital | Eight logic channels on the common time axis |
+
+Changing view does not require stopping acquisition. **Run** repeatedly acquires records; **Stop** holds the previous complete record. Keyboard shortcuts G/g, 0 (including keypad 0), and F5 toggle Run/Stop when not editing a field. These shortcuts are implemented, but their complete physical GUI test remains on the checklist.
+
+The status line reports the frame number, effective sample-rate setting, frame rate, hardware trigger type and pending changes when applicable. When a new configuration is pending, the previous valid frame may remain visible. A forced capture is not evidence that a real external edge has triggered.
+
+The control panel scrolls vertically in small windows. Both measurement rows scroll together horizontally at the top; the overlay scrollbars expand on hover. The plot is designed to keep as much useful area as possible.
+
+## 3. Horizontal controls
+
+**Time/div** sets the interval per horizontal division. There are ten divisions on the plot. **Full record** displays the captured record's complete time span. Selecting Time/div automatically selects Auto sample rate.
+
+**Sample rate** may be manually overridden. Auto chooses the fastest available setting that aims to cover the selected time window with the 1024 samples. Clock changes are serialized between completed captures. The visible axis uses the record's actual selected rate, not a requested rate that has not yet arrived.
+
+The **Position** slider pans a viewport over the available record and is disabled when there is no extra record to pan. This is display pan, not the vertical T trigger-position control.
+
+Common longer settings:
+
+| Time/div | Full display span | Notes |
+|---|---:|---|
+| 5 ms | 50 ms | The owner observed 20 kS/s estimated in Auto |
+| 10 ms | 100 ms | Fast-mode clock estimate |
+| 20–500 ms | 0.2–5 s | Experimental slow-clock settings |
+| 1 s | 10 s | Approximately 100 S/s estimated, 10.23 s record |
+| 2 s (partial) | 20 s | Only the captured approximately 10.23 s is plotted |
+
+The nominal 500 kS/s clock was bench checked at approximately 499.5 kS/s. Other rates have varying levels of verification; the new slow-clock estimates have not been physically timed. Use a suitable known slow signal for these settings; fast signals can alias. A 2 s/div axis does not create missing samples: the unavailable region remains blank.
+
+When stopped, changing Time/div requests the next recording parameters; the old waveform remains on its recorded horizontal scale until Run. An analog Stabilize-aligned view may have incomplete coverage. The renderer does not repeat or extrapolate sample data.
+
+## 4. Vertical controls
+
+- **V/div**: voltage per division at the actual probe tip, with eight analog vertical divisions.
+- **View center (V)**: displayed voltage at the plot's midpoint; this is software pan, not a change in the hardware acquisition offset.
+- **Zero**: return view center to 0 V.
+- **Probe**: 1× or 10×, matching the actual probe attenuation.
+- **Coupling**: DC or AC. The AC/DC selector requests the instrument coupling bit. DC capture has bench precedent; AC behavior and live probe changes still require independent verification. Switch physical probe attenuation with acquisition stopped for a conservative repeatable measurement.
+
+ADC rail clipping is reported on the display. Moving the trace or changing V/div cannot recover saturated samples. Hardware vertical offset is not yet exposed.
+
+## 5. Triggers
+
+### Trigger modes
+
+- **Auto** continuously acquires records. It gives normal triggers a chance, then uses a forced capture when necessary.
+- **Normal** displays repeated non-forced captures.
+- **Single** stops after the first accepted non-forced capture.
+
+Normal and Single currently hide auto-forced acquisitions rather than providing an independently validated hardware never-force mode. Their behavior, particularly with slow clocks or absent signals, remains part of bench verification.
+
+### Analog edge
+
+Choose **Analog edge**, Rising or Falling, and a threshold within the signal's amplitude. The Level (V) control and orange horizontal T marker represent the requested trigger voltage.
+
+**Stabilize** searches each acquired analog record for the selected threshold crossing and can align both traces to it. Disable it to see raw positioning if the display jumps or the crossing is uncertain. Digital triggering bypasses analog alignment.
+
+### Digital pattern
+
+Stop acquisition before changing the trigger source or pattern. **Digital pattern** uses eight characters, from D7 at the left to D0 at the right.
+
+| Character | Meaning |
+|---|---|
+| 0 | Low |
+| 1 | High |
+| X | Don't care (at least one bit must be 0 or 1) |
+
+Examples: `XXXXXXX1` matches D0 high; `XXXXXXX0` matches D0 low; `XXXXXX10` constrains D1 high and D0 low. These first two D0 patterns have been checked on the physical instrument. Other combinations and digital edge/match-transition semantics still need verification.
+
+The analog voltage T line is marked inactive in digital-trigger mode; adjusting it does not change the hardware digital trigger.
+
+### Trigger position
+
+Pre 20%, Pre 50% and Pre 80% are the usual presets. Drag the vertical T line for a custom position; the current raw hardware request is limited to samples 3–1020. The edge margin is intentional and the entire live range still needs systematic bench checks. If the displayed interval is wider than the acquisition, the trigger cannot refer to nonexistent captured samples.
+
+## 6. Cursors and measurements
+
+| Line | Meaning |
+|---|---|
+| Vertical A, B | Time marker relative to vertical T |
+| Horizontal A, B | Voltage at that screen position |
+| Vertical T | Trigger-time reference and requested hardware position |
+| Horizontal T | Analog trigger voltage |
+
+Left-click and drag near a line; no double-click is needed. A/B dragging lets acquisition continue. Select A or B in the left panel and use the directional arrows for fine movement. Holding an arrow repeats; the horizontal and vertical steps are 1/100 of the corresponding division.
+
+Vertical T dragging temporarily dims and freezes the visible frame, updates the time reference and applies the position on release. Horizontal T has its own right-edge handle and applies the requested voltage on release. In Scope/MSO the horizontal lines are confined to the analog plot; Digital-only shows only timing markers.
+
+If lines coincide, select A or B and use the fine arrows, or grab T using its separate handle/label. Aligning A and B with T yields zero-relative time readings, subject to display and sample resolution. Moving T alone changes both time references but not A−B.
+
+The first readout row reports analog mean, min, max, peak-to-peak, frequency, period and duty over the whole captured record, not just the visible zoomed area. Frequency/duty are estimated from hysteresis-qualified analog crossings; insufficient or nearly flat signal yields unavailable timing values. These are not calibrated counter measurements. The second row reports A and B times and screen-position voltages, A−B differences, and T voltage. A/B horizontal voltage is **not** necessarily the voltage of the waveform at the A/B time position.
+
+## 7. Settings
+
+Preferences are saved automatically in `~/.config/mso19/settings.conf` (or `$XDG_CONFIG_HOME/mso19/settings.conf`). The app restores device selection by USB serial when possible, view, probe, coupling, scale, offset, rate, timebase, trigger source/mode/edge/level/pattern/position, stabilization, cursor positions and selected cursor, and window geometry. Acquisition starts **stopped**, not automatically armed. Scroll position and new Setup dialog options are not yet preferences.
+
+## 8. CLI diagnostics and captures
+
+Close the GUI before running diagnostics against the same device. Initial communication checks use the USB connection and no external signal leads:
+
+```sh
+./mso19ctl list
+./mso19ctl info
+./mso19ctl status
+./mso19ctl --device /dev/ttyUSB0 status
+```
+
+Idle status is normally 0x21 or 0x31. The port may differ from example. The CLI uses 460800 8N1 without flow control.
+
+```sh
+./mso19ctl capture > capture.csv
+./mso19ctl --stats capture
+./mso19ctl --count 20 stream
+./mso19ctl buffer > capture.csv
+```
+
+`capture` is an experimental forced capture at nominal 500 kS/s on the tested MSO-19.2, and outputs 1024 raw sample rows as CSV. `--stats capture` emits a one-line summary instead. `stream` repeatedly acquires records and reports statistics, with the session kept configured. `buffer` reads already-ready data without arming; it is not a way to start a capture. No GUI file-save button is shown in this version.
+
+`--dac` changes the raw acquisition DAC setting for capture/stream (0–1023). It is a development diagnostic, not a calibrated physical offset control; do not change it casually. The default uses factory calibration fields. See [protocol](protocol.md) and [testing](TESTING.md) for the known REF experiments.
+
+## 9. Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Device absent | USB cable, Scan, serial permissions, and correct VID/PID |
+| Port open failure | Close competing programs, check permissions |
+| Protocol or acquisition error | Stop, close GUI, power-cycle instrument, retry; preserve terminal diagnostics |
+| Trace clipped | Verify probe factor, decrease input within the instrument's specifications, check ADC CLIP |
+| Trace off the screen | Change V/div or view center; Zero centers 0 V |
+| Analog trace jumps | Check edge and level; try Stabilize off, then compare on |
+| Digital trigger unstable | Verify pattern, D0 wiring, correct electrical levels; analog stabilization should be bypassed |
+| Missing waveform on long timebase | Check rate, trigger status and available sample span; slow captures can take seconds |
+| Readout is too wide | Mouse over the measurement area and use the horizontal scrollbar |
+
+For debug reports, include hardware model/revision, GUI version, view/trigger mode, probe, timebase, rate, trigger level/pattern, a screenshot and terminal output:
+
+```sh
+./mso19 2>&1 | tee mso19-ui.log
+```
+
+The [bench checklist](TESTING.md) lists remaining tests and their current verification status.
