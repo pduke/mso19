@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * tests/transport.c - Instrument transport test client
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 #include "mso19.h"
 #include <errno.h>
 #include <stdio.h>

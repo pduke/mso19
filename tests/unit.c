@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * tests/unit.c - Instrument library unit tests
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 #include "mso19.h"
 #include <assert.h>
 #include <errno.h>

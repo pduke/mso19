@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * testgen/pic16f18446/dac.c - DAC triangle and sine test generator
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 /* MSO-19 electrical waveform test generator, PIC16F18446 at 3.3 V.
  * RA0 (PDIP pin 19) = 5-bit DAC1OUT1; RC2 (pin 14) = phase sync.
  * RA2 (pin 17) = input with weak pull-up: open triangle, ground sine.

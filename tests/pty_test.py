@@ -1,3 +1,11 @@
+# MSO-19 for Linux
+# tests/pty_test.py - Pseudo-terminal instrument integration tests
+#
+# Author: Paul Duke
+# Copyright (c) 2026 Paul Duke
+# SPDX-License-Identifier: MIT
+# See LICENSE in the repository root.
+
 import errno
 import os
 import pty

@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * cli/main.c - Command-line instrument diagnostics and capture
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 #define _POSIX_C_SOURCE 200809L
 #include "mso19.h"
 

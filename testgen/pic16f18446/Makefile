@@ -1,3 +1,11 @@
+# MSO-19 for Linux
+# testgen/pic16f18446/Makefile - PIC test generator build targets
+#
+# Author: Paul Duke
+# Copyright (c) 2026 Paul Duke
+# SPDX-License-Identifier: MIT
+# See LICENSE in the repository root.
+
 XC8 ?= /opt/microchip/xc8/v4.00/bin/xc8-cc
 PIC16_DFP ?= $(shell find /opt/microchip/packs/PIC16F1xxxx_DFP -mindepth 2 -maxdepth 2 -type d -name xc8 2>/dev/null | sort -V | tail -1)
 OPT ?= -Os

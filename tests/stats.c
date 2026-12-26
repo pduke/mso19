@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * tests/stats.c - CLI statistics tests
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 /* Include CLI implementation so the private statistics formatter can be
  * exercised with deterministic synthetic input, without instrument access. */
 #define main mso19_cli_main

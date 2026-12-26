@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * testgen/pic16f18446/main.c - Hardware square-wave test generator
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 /* mso19 standalone test generator: PIC16F18446, 32 MHz HFINTOSC.
  * Timer0 hardware square wave, nominal 1 kHz on RC2 (PDIP pin 14).
  * No JAC dependencies. No other GPIO pins driven.

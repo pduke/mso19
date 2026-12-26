@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * testgen/pic16f18446/dac_test.c - DAC waveform host tests
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 #include "dac_wave.h"
 #include <assert.h>
 #include <stdio.h>

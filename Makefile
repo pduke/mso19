@@ -1,3 +1,11 @@
+# MSO-19 for Linux
+# Makefile - Linux build and test targets
+#
+# Author: Paul Duke
+# Copyright (c) 2026 Paul Duke
+# SPDX-License-Identifier: MIT
+# See LICENSE in the repository root.
+
 CC ?= cc
 AR ?= ar
 CPPFLAGS += -Ilib

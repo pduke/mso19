@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * testgen/pic16f18446/dac_wave.h - DAC waveform sample tables
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 #ifndef DAC_WAVE_H
 #define DAC_WAVE_H
 #include <stdint.h>

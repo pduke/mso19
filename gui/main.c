@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * gui/main.c - GTK4 mixed-signal instrument interface
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 #include <gtk/gtk.h>
 #include <math.h>
 #include <errno.h>

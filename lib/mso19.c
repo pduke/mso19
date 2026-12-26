@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * lib/mso19.c - Native MSO-19 instrument library
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "mso19.h"

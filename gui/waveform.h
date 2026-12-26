@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * gui/waveform.h - Waveform processing interface
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 #ifndef MSO19_WAVEFORM_H
 #define MSO19_WAVEFORM_H
 #include "mso19.h"

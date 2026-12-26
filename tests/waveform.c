@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * tests/waveform.c - Waveform calculation tests
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 #include "waveform.h"
 #include <assert.h>
 #include <math.h>

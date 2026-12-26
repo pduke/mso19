@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * gui/waveform.c - Waveform processing and measurements
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 #include "waveform.h"
 
 double waveform_voltage(unsigned raw, unsigned vbit_raw, unsigned probe)

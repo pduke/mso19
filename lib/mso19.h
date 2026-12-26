@@ -1,3 +1,13 @@
+/*
+ * MSO-19 for Linux
+ * lib/mso19.h - Public instrument library interface
+ *
+ * Author: Paul Duke
+ * Copyright (c) 2026 Paul Duke
+ * SPDX-License-Identifier: MIT
+ * See LICENSE in the repository root.
+ */
+
 #ifndef MSO19_H
 #define MSO19_H
 
