@@ -76,4 +76,4 @@ Tests cover the core library, waveform calculations, settings and serial protoco
 
 ## License and attribution
 
-License selection is pending owner confirmation. The program is independently implemented from instrument protocol documentation and bench research; see the [protocol reference](docs/protocol.md) for technical sources. Link Instruments and MSO-19 identify the supported hardware; this is an independent Linux project, not an official vendor application.
+Released under the [MIT License](LICENSE). Copyright (c) 2026 Paul Duke. The program is independently implemented from instrument protocol documentation and bench research; see the [protocol reference](docs/protocol.md) for technical sources. Link Instruments and MSO-19 identify the supported hardware; this is an independent Linux project, not an official vendor application.

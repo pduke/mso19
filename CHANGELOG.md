@@ -7,6 +7,7 @@ Historical versions are development milestones; entries do not imply all introdu
 - Native dark GUI observed running on the owner's MSO-19.2.
 - Both measurement rows have a protected minimum height; horizontal scrollbar uses GTK overlay behavior like the left sidebar.
 - Documentation reorganized into a user guide, test checklist, roadmap, protocol reference and changelog.
+- MIT license adopted.
 - No driver or acquisition behavior changed in the scrollbar/documentation update.
 
 ## 0.3.6 — display and slow clock

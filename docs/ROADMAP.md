@@ -56,7 +56,7 @@ Clear window, proprietary data-file open/save, print, screenshot button, referen
 
 - [ ] Run host and physical validation; distinguish simulated, observed, and calibrated behavior.
 - [ ] Update user guide, protocol notes and changelog with actual behavior.
-- [ ] Select and add an explicit distribution license with the owner.
+- [x] Select and add an explicit distribution license with the owner: MIT.
 - [ ] Review package/install approach and supported platforms.
 - [ ] Commit/push approved checkpoint, staging all changed files from the repository root.
 
