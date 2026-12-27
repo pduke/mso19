@@ -32,6 +32,7 @@ typedef struct {
     int invert_mask, digital_annotation, cursor_lines, cursor_readouts;
     int measurements, measurement_region, buffer_reference, sample_axis, show_rate;
     int spi_clock, spi_mosi, spi_miso, spi_cs, spi_mode, spi_bits, spi_lsb, spi_cs_high;
+    int i2c_scl, i2c_sda;
     char channel_name[8][SCOPE_NAME_SIZE];
     char digital_pattern[9];
     char serial[20];

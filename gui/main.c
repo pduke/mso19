@@ -19,6 +19,7 @@
 #include "setup.h"
 #include "autosetup.h"
 #include "spi_window.h"
+#include "i2c_window.h"
 
 #define MAX_DEVICES 16u
 #define DIGITAL_SOURCE 0x10000u
@@ -37,7 +38,7 @@ typedef struct {
 
 typedef struct {
     GtkApplication *application;
-    GtkWindow *setup_window, *spi_window;
+    GtkWindow *setup_window, *spi_window, *i2c_window;
     GtkWidget *window, *device, *probe, *scale, *run, *stop, *scan, *save;
     GtkWidget *coupling, *cursor_readout, *cursor_pick;
     GtkWidget *autosetup, *zero, *view_buttons[3];
@@ -723,6 +724,7 @@ static void run_clicked(GtkButton *button, gpointer data)
         a->visible_probe = probe_factor(a);
         memset(&a->visible, 0, sizeof a->visible);
         scope_spi_record(a->spi_window,NULL,0,0);
+        scope_i2c_record(a->i2c_window,NULL,0,0);
         a->visible_div=time_per_div(a);
         a->visible_pan=gtk_range_get_value(GTK_RANGE(a->position));
         a->visible_stabilize=stabilize_enabled(a);
@@ -834,6 +836,7 @@ static gboolean update_ui(gpointer data)
         a->visible = f;
         a->visible_rate = f.sample_rate;
         scope_spi_record(a->spi_window,f.samples,f.sample_rate,f.sequence);
+        scope_i2c_record(a->i2c_window,f.samples,f.sample_rate,f.sequence);
         if (rate_changed) {
             refresh_time_controls(a);
             refresh_voltage_controls(a);
@@ -1379,6 +1382,7 @@ static void autosetup_finish(App *a,const Frame *verified,const char *reason,gbo
         a->visible.survey_token=0;
         a->visible_rate=verified->sample_rate;
         scope_spi_record(a->spi_window,verified->samples,verified->sample_rate,verified->sequence);
+        scope_i2c_record(a->i2c_window,verified->samples,verified->sample_rate,verified->sequence);
         a->visible_vbit=a->active.vbit_raw;
         a->visible_probe=a->auto_probe;
         a->restoring=TRUE;
@@ -1993,6 +1997,7 @@ static gboolean close_requested(GtkWindow *window, gpointer data)
     App *a=data;
     if(a->setup_window) gtk_window_destroy(a->setup_window);
     if(a->spi_window) gtk_window_destroy(a->spi_window);
+    if(a->i2c_window) gtk_window_destroy(a->i2c_window);
     gtk_spin_button_update(GTK_SPIN_BUTTON(a->trigger));
     gtk_spin_button_update(GTK_SPIN_BUTTON(a->vertical));
     if (a->settings_timer) {g_source_remove(a->settings_timer); a->settings_timer=0;}
@@ -2044,6 +2049,18 @@ static void spi_clicked(GtkButton *button,gpointer data)
         scope_spi_record(a->spi_window,a->visible.samples,a->visible_rate,a->visible.sequence);
     }
     gtk_window_present(a->spi_window);
+}
+
+static void i2c_clicked(GtkButton *button,gpointer data)
+{
+    (void)button;
+    App *a=data;
+    if(!a->i2c_window) {
+        a->i2c_window=scope_i2c_new(GTK_WINDOW(a->window),&a->settings,spi_changed,a);
+        g_object_add_weak_pointer(G_OBJECT(a->i2c_window),(gpointer *)&a->i2c_window);
+        scope_i2c_record(a->i2c_window,a->visible.samples,a->visible_rate,a->visible.sequence);
+    }
+    gtk_window_present(a->i2c_window);
 }
 
 static void activate(GtkApplication *application, gpointer data)
@@ -2346,6 +2363,10 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_widget_set_tooltip_text(spi,"Decode SPI from the captured digital samples");
     gtk_box_append(GTK_BOX(toolbar),spi);
     g_signal_connect(spi,"clicked",G_CALLBACK(spi_clicked),a);
+    GtkWidget *i2c=gtk_button_new_with_label("I²C");
+    gtk_widget_set_tooltip_text(i2c,"Decode I²C from the captured digital samples");
+    gtk_box_append(GTK_BOX(toolbar),i2c);
+    g_signal_connect(i2c,"clicked",G_CALLBACK(i2c_clicked),a);
     a->autosetup=gtk_button_new_with_label("Autosetup");
     gtk_widget_set_tooltip_text(a->autosetup,"Find a periodic signal and automatically choose display and trigger settings");
     gtk_widget_set_sensitive(a->autosetup,FALSE);

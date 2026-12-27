@@ -2,6 +2,22 @@
 
 Historical versions are development milestones; entries do not imply all introduced behavior was hardware-validated at the time. Detailed original notes are preserved in the [development archive](docs/archive/DEVELOPMENT-NOTES-through-0.3.7.md).
 
+## 0.3.23 — distinguish I²C setup and sampling-edge timing
+
+- v0.3.22 owner demonstrated a complete RTC-style I²C transaction at nominal 500 kS/s: START, address 0x68 Write ACK, register 0x00 ACK, repeated START, address 0x68 Read ACK, 16 read bytes ending in NACK, STOP, zero partial bytes. The first data bytes 0x01, 0x41, 0x12 match BCD 12:41:01. All 19 bytes were flagged timing? by the conservative coincident-edge check.
+- Distinguish SDA changes in the falling SCL sample interval (setup activity, ordering unresolved; count as an advisory) from changes at the rising sampling edge (real sampled-bit/framing ambiguity; retain transaction timing warning). Never infer a START/STOP when SCL and SDA change in the same sample interval.
+- Separately display measured minimum observed clock-period samples, half-cycle samples, rising-edge coincidences, short half-cycles and falling-edge advisories. Label fewer than ten samples per observed cycle as low margin; clean rows do not prove the absence of aliasing or missed transitions.
+- Add a synthetic 19-byte combined read matching the observed transaction structure and five samples per clock cycle, with falling-edge setup transitions, and an isolated rising-edge ambiguity regression. Decoder, sanitizer and full host regression tests passed. No acquisition, SPI or hardware-register changes.
+- Owner built and tested v0.3.23 and confirmed the revised I²C window works, approving the serial-decoder checkpoint. Exact post-fix timing counters and extended configuration coverage are still to be recorded.
+
+## 0.3.22 — I²C decoder test candidate
+
+- Add independent modeless I²C viewer alongside SPI. Decode the actual displayed 1024-sample record, in any waveform view, live or held; exclude private Autosetup survey records. Persist selectable raw SCL/SDA channels (default D0/D1).
+- Display observed START, repeated START, STOP, 7-bit addresses, read/write direction, raw data bytes, ACK/NACK, transaction/sample/time and status. Identify 10-bit prefixes without claiming full 10-bit address reconstruction.
+- Wait for a real START before interpreting bytes; resynchronize at the next START. Distinguish the SCL-high preparation for a repeated START/STOP from a clocked bit. Mark partial words, open capture boundaries, coincident SDA/SCL transitions and visibly inadequate sample resolution. No cross-record stitching.
+- Support variable clock phase lengths and clock stretching without inferring missing transitions. Expose no I²C hardware trigger or output-register changes; existing acquisition and SPI code are retained.
+- Synthetic I²C and settings tests passed; GTK4 compilation and physical I²C verification remain to be performed on the owner's instrument.
+
 ## 0.3.21 — recover a pending data-ready state
 
 - Owner reproduced the startup error on every Run and reported post-reset status 0x36 (ADC enabled, data ready). Merely waiting for idle is not sufficient if the previous buffer or ready flag is retained.

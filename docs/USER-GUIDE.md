@@ -1,6 +1,6 @@
 # MSO-19 for Linux — User guide
 
-Applies to v0.3.21, the SPI bench-tested development checkpoint. New live hardware transitions and Autosetup await complete bench validation. See the [roadmap](ROADMAP.md) for remaining work.
+Applies to v0.3.23, the bench-tested SPI and I²C development checkpoint. New live hardware transitions and Autosetup await complete bench validation. See the [roadmap](ROADMAP.md) for remaining work.
 
 ## 1. Getting started
 
@@ -329,3 +329,54 @@ a faster sample rate or slow the bus if necessary. No decoder can detect every
 missed transition or prove that sampled edges were not aliased. Use a known
 slow SPI test pattern for initial validation. Hardware SPI pattern triggering
 is separate and not yet implemented.
+
+## I²C decoding (v0.3.22 and later)
+
+Press **I²C** in the toolbar for a separate modeless decoder window.
+It uses the complete actual 1024-sample raw digital record, live or held,
+in any waveform display mode. It neither changes the hardware trigger nor
+programs instrument registers. SCL and SDA choices persist and may be changed
+to re-decode the held record without running another acquisition.
+
+| Wire | Default input |
+|---|---|
+| SCL | D0 |
+| SDA | D1 |
+
+Use distinct digital inputs and connect circuit ground appropriately. The
+target I²C bus must have its normal pull-ups and compatible logic levels.
+Display inversion and channel renaming do not change decoded raw samples.
+
+The decoder shows transaction number, sample index/time relative to sample
+zero, START, repeated START, STOP, 7-bit address, read/write direction,
+data bytes, and ACK/NACK on the ninth clock. For example, a raw address byte
+0xD0 appears as address 0x68, Write; raw 0xD1 is 0x68, Read. A final NACK
+at the end of a read is often expected and is not automatically an error.
+A 10-bit address prefix is marked as such and printed as the raw byte;
+the full 10-bit address is not reconstructed.
+
+The decoder only groups bytes after an observed START. Clocks before START
+are counted but ignored, and a STOP without START is unframed. The summary
+indicates when a transaction remains open at the end of the capture. Partial
+words contain only observed data bits; no missing byte or ACK is invented.
+A clock phase cut off at the end of the capture may appear as a partial word.
+In v0.3.23, SDA changing in the same observed interval as rising SCL, or
+an observed one-sample clock half-cycle, produces a timing warning. SDA
+changes coincident with falling SCL are counted separately as an advisory:
+normal data setup may happen there, although the exact order of the
+transitions within one sample interval cannot be established. A START/STOP
+is only recognized with SCL observed high on both sides of the SDA change.
+The shortest observed clock period and half-cycle are reported in samples;
+fewer than ten samples per observed clock cycle is labeled low margin.
+Even OK cannot exclude aliased or missed edges; use adequate sampling and
+known data to validate the decode.
+
+For the first bench test, connect a known slow, low-voltage I²C bus to D0/D1
+with common ground. Use Digital view, Auto sample rate, 100 µs/div (nominal
+1 MS/s), and Single acquisition. With SCL=D0, SDA=D1, digital pattern
+XXXXXX01 with rising match can trigger on SDA low with SCL high; this is
+a raw digital pattern, not a dedicated I²C START trigger. Arm while the bus
+is idle, wait until the instrument reports waiting for trigger, then initiate
+a short transaction. Use approximately 100 kHz clock or slower, ideally
+50 kHz for margin. The 1024-sample record may truncate long transactions.
+Confirm the address, data, ACK/NACK, and framing against the known transfer.

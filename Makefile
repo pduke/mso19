@@ -29,9 +29,9 @@ gui/resources.c: gui/resources.gresource.xml gui/logo.png
 	glib-compile-resources --sourcedir=gui --c-name=mso19_gui --generate-source --target=$@ $<
 gui/resources.o: gui/resources.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-overlength-strings $(GTK_CFLAGS) -c -o $@ $<
-mso19: gui/main.c gui/waveform.c gui/waveform.h gui/settings.c gui/settings.h gui/setup.c gui/setup.h gui/autosetup.c gui/autosetup.h gui/spi.c gui/spi.h gui/spi_window.c gui/spi_window.h gui/resources.o libmso19.a
+mso19: gui/main.c gui/waveform.c gui/waveform.h gui/settings.c gui/settings.h gui/setup.c gui/setup.h gui/autosetup.c gui/autosetup.h gui/spi.c gui/spi.h gui/spi_window.c gui/spi_window.h gui/i2c.c gui/i2c.h gui/i2c_window.c gui/i2c_window.h gui/resources.o libmso19.a
 	@pkg-config --exists gtk4 || (echo "GTK4 headers required: sudo apt install libgtk-4-dev" >&2; exit 1)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(GTK_CFLAGS) $(LDFLAGS) -o $@ gui/main.c gui/waveform.c gui/settings.c gui/setup.c gui/autosetup.c gui/spi.c gui/spi_window.c gui/resources.o libmso19.a $(GTK_LIBS) -lm $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(GTK_CFLAGS) $(LDFLAGS) -o $@ gui/main.c gui/waveform.c gui/settings.c gui/setup.c gui/autosetup.c gui/spi.c gui/spi_window.c gui/i2c.c gui/i2c_window.c gui/resources.o libmso19.a $(GTK_LIBS) -lm $(LDLIBS)
 tests/autosetup: tests/autosetup.c gui/autosetup.c gui/autosetup.h gui/waveform.c gui/waveform.h lib/mso19.h
 	$(CC) $(CPPFLAGS) -Igui $(CFLAGS) $(LDFLAGS) -o $@ tests/autosetup.c gui/autosetup.c gui/waveform.c -lm
 tests/waveform: tests/waveform.c gui/waveform.c gui/waveform.h lib/mso19.h
@@ -54,12 +54,15 @@ tests/settings: tests/settings.c gui/settings.c gui/settings.h
 	$(CC) $(CPPFLAGS) -Igui $(CFLAGS) $(LDFLAGS) -o $@ tests/settings.c gui/settings.c
 tests/spi: tests/spi.c gui/spi.c gui/spi.h lib/mso19.h
 	$(CC) $(CPPFLAGS) -Igui $(CFLAGS) $(LDFLAGS) -o $@ tests/spi.c gui/spi.c
-test: all tests/unit tests/transport tests/stats tests/waveform tests/settings tests/autosetup tests/spi
+tests/i2c: tests/i2c.c gui/i2c.c gui/i2c.h lib/mso19.h
+	$(CC) $(CPPFLAGS) -Igui $(CFLAGS) $(LDFLAGS) -o $@ tests/i2c.c gui/i2c.c
+test: all tests/unit tests/transport tests/stats tests/waveform tests/settings tests/autosetup tests/spi tests/i2c
 	./tests/unit
 	./tests/waveform
 	./tests/settings
 	./tests/autosetup
 	./tests/spi
+	./tests/i2c
 	python3 tests/pty_test.py
 clean:
-	rm -f lib/*.o cli/*.o mso19ctl mso19 libmso19.a gui/resources.c gui/resources.o tests/unit tests/transport tests/stats tests/waveform tests/settings tests/autosetup tests/spi
+	rm -f lib/*.o cli/*.o mso19ctl mso19 libmso19.a gui/resources.c gui/resources.o tests/unit tests/transport tests/stats tests/waveform tests/settings tests/autosetup tests/spi tests/i2c

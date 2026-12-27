@@ -1,6 +1,6 @@
 # MSO-19 development roadmap
 
-Baseline: v0.3.7 physically observed; v0.3.8 Setup observed by owner; v0.3.10 full-width trace observed by owner; v0.3.11 sidebar reviewed; v0.3.12 muted-sidebar appearance approved by owner; v0.3.14 owner-approved instrument badge; v0.3.15 desktop launcher approved; v0.3.16 Autosetup observed; v0.3.17 MSO centering correction confirmed by owner; v0.3.18 vertical sliders confirmed by owner; v0.3.21 Single capture and basic SPI mode 0 decode with/without active-low chip select confirmed at the bench. The immediate goal is a dependable oscilloscope and logic analyzer, with documented hardware limits rather than guessed register programming.
+Baseline: v0.3.7 physically observed; v0.3.8 Setup observed by owner; v0.3.10 full-width trace observed by owner; v0.3.11 sidebar reviewed; v0.3.12 muted-sidebar appearance approved by owner; v0.3.14 owner-approved instrument badge; v0.3.15 desktop launcher approved; v0.3.16 Autosetup observed; v0.3.17 MSO centering correction confirmed by owner; v0.3.18 vertical sliders confirmed by owner; v0.3.21 Single capture and basic SPI mode 0 decode with/without active-low chip select confirmed at the bench; v0.3.22 complete I²C read observed; v0.3.23 revised I²C decoder confirmed working by owner. The immediate goal is a dependable oscilloscope and logic analyzer, with documented hardware limits rather than guessed register programming.
 
 ## Current baseline
 
@@ -40,7 +40,9 @@ Begin with SPI decoding, followed by I²C; retain the remaining physical verific
 
 - [x] Initial SPI decoding: v0.3.19 implements selectable channels, modes, word size, order, CS and partial/uncertainty indicators. Synthetic tests pass; v0.3.21 owner confirmed a real mode 0, eight-bit, MSB-first 0x76 MOSI/MISO capture with unaligned status without CS and OK with D3 active-low CS.
 - [ ] Complete extended SPI bench coverage (other modes, bit orders, word lengths, multiple words, alternate routing and boundary/timing cases). See TESTING.md.
-- [ ] I²C decoding with start/restart/stop, address/R/W, ACK/NACK, data and truncation indicators.
+- [x] Initial I²C decoding: v0.3.22 owner observed an actual complete 19-byte 0x68 register read including repeated START, final NACK and STOP, no partial bytes.
+- [x] Owner confirmed revised I²C decoder v0.3.23 working at the bench.
+- [ ] Extended I²C checks: record exact timing counters and verify alternate mapping, clock stretching and capture boundaries. Full 10-bit address interpretation is not implemented (prefix and raw bytes are identified).
 - [ ] SPI and I²C hardware pattern triggers: four eight-bit words with don't-care bits, precise match transitions, independently verified routing/register behavior. Do not confuse software decoder operation with hardware-trigger support.
 
 ## Approved but deferred

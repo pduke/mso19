@@ -293,3 +293,65 @@ owner's Debian i5. Screenshots show Single capture complete, Digital view,
   remains an open bench check.
 - Only the above mode 0 case is physically confirmed. Other settings and
   independent full-duplex words remain in the extended checklist.
+
+
+## v0.3.22 I²C decoder
+
+Host tests construct synchronous digital records for a combined write and
+repeated-START read, multiple independent transactions, address and data
+ACK/NACK, initial mid-transaction followed by a real START, missing STOP,
+partial bit/byte/ACK, STOP and restart setup phases, 10-bit raw prefix,
+alternate channels, clock stretching, coincident edges, undersampling,
+invalid mappings and maximum-sized records. Settings defaults, old-file
+compatibility, invalid fields and save/reload are checked.
+
+Physical checklist:
+
+- [ ] Build GTK4 and open I²C in MSO, Digital and Scope modes; confirm that
+  the instrument controls still work, live capture refreshes, and held
+  records re-decode after channel changes.
+- [ ] Use a known 7-bit-address device on a suitable low-voltage bus with
+  common ground. For SCL=D0, SDA=D1 start with approximately 100 kHz or slower,
+  sample at least 10 times the clock, and trigger on the initial START via
+  digital pattern XXXXXX01 (rising match). Confirm correct address, R/W,
+  ACK, payload and STOP. Raw 0xD0/0xD1 correspond to address 0x68 W/R.
+- [ ] Capture register pointer write followed by repeated START and a read;
+  confirm both addresses/directions, returned data and terminal NACK.
+- [ ] Verify multiple transactions, stretched clock, alternative channel
+  assignment, absent START, truncated capture and visible timing warnings.
+- [ ] Verify decoder settings persist, SPI remains operational and private
+  Autosetup survey data are not displayed as I²C records.
+
+No I²C hardware pattern triggering is implemented in this candidate.
+
+
+### v0.3.22 owner-confirmed I²C bench result — December 27, 2026
+
+Owner screenshots show the GUI built on the i5 and decoded an RTC-style
+combined register read from raw D0=SCL, D1=SDA. The first capture at nominal
+1 MS/s showed 0x68 Write ACK, register 0x00 ACK, repeated START, 0x68 Read ACK
+and initial BCD values 0x18, 0x37, 0x12; the 1024-sample record ended before STOP.
+
+After moving the trigger near the left edge and using 200 µs/div / Auto
+(nominal 500 kS/s), the second screenshot showed one transaction, one repeated
+START, one STOP, 19 full bytes, one NACK, zero partial words and no open
+transaction at capture end. The visible address/register/direction sequence
+matched the first capture; returned data began 0x01, 0x41, 0x12, 0x07, 0x27,
+0x12 (BCD time/date register pattern). The decoder marked 19 bytes timing
+uncertain and minimum half-cycle two samples. This is initial physical
+validation of framing and decoding, not proof of resolution of every edge
+or independent comparison of every returned byte.
+
+### v0.3.23 timing diagnostics
+
+- [x] Synthetic regression of a 19-byte combined read, final NACK and STOP,
+  five observed samples per clock cycle, minimum half-cycle two samples,
+  and data setup coincident with falling SCL: correct decoded values, zero
+  rising-edge timing warnings, reported falling-edge advisory/low margin.
+- [x] Isolated simultaneous rising SCL/SDA transition remains flagged even
+  with well-resolved clock phases; previous truncation, one-sample phases
+  and unframed cases still pass.
+- [x] Owner built and ran v0.3.23 on the same bench hardware and confirmed the revised I²C decoder works after opening the I²C rather than SPI window.
+- [ ] Record exact new timing counters and byte values; increase sample rate or shorten the transaction if needed to verify all data at adequate resolution. The owner did not supply a screenshot of the revised I²C diagnostics, so numerical post-fix results are not asserted.
+
+All host regression tests and dedicated I²C sanitizer checks passed. Owner approved v0.3.23 as the working serial-decoder checkpoint. Hardware SPI/I²C pattern triggers and extended physical validation remain separate work.

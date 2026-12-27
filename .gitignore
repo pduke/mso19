@@ -32,3 +32,5 @@ mso19-vendor-main.c
 /tests/autosetup
 
 /tests/spi
+
+/tests/i2c

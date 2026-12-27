@@ -31,6 +31,7 @@
     X(buffer_reference,0,1,0) X(sample_axis,0,1,0) X(show_rate,0,1,1) \
     X(spi_clock,0,7,0) X(spi_mosi,0,8,1) X(spi_miso,0,8,2) X(spi_cs,0,8,3) \
     X(spi_mode,0,3,0) X(spi_bits,1,32,8) X(spi_lsb,0,1,0) X(spi_cs_high,0,1,0) \
+    X(i2c_scl,0,7,0) X(i2c_sda,0,7,1) \
     X(width,500,10000,1080) X(height,320,10000,780) X(maximized,0,1,0)
 
 static const int default_colors[COLOR_COUNT]={
