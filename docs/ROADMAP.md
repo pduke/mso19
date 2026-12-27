@@ -1,6 +1,6 @@
 # MSO-19 development roadmap
 
-Baseline: v0.3.7, native GTK4 GUI observed running on the owner's MSO-19.2. The immediate goal is a dependable oscilloscope and logic analyzer, with documented hardware limits rather than guessed register programming.
+Baseline: v0.3.7 physically observed; v0.3.8 Setup observed by owner; v0.3.10 full-width trace observed by owner; v0.3.11 sidebar reviewed; v0.3.12 muted-sidebar appearance approved by owner; v0.3.14 full instrument-badge candidate. The immediate goal is a dependable oscilloscope and logic analyzer, with documented hardware limits rather than guessed register programming.
 
 ## Current baseline
 
@@ -13,7 +13,7 @@ Implemented does not imply independently verified. Current [bench tests](TESTING
 
 ## Priority 1 — Setup dialog and instrument usability
 
-As agreed after v0.3.7, tackle the Setup dialog first, followed by Autosetup. Maintain the narrow control panel and proper waveform height; use a distinct native GTK design.
+The v0.3.8 Setup candidate implements all six tabs with live settings. Verify on hardware before marking the corresponding items complete; alternate logic thresholds remain deferred pending protocol verification. Autosetup follows. Maintain the narrow control panel and proper waveform height; use a distinct native GTK design.
 
 - [ ] Colors and Lines: customize analog, D0–D7, grid, background, text and cursor colors/styles. Verify actual lead color mapping; contrast-safe defaults.
 - [ ] Logic Analyzer: editable names, reset names, independent display inversion (define raw versus inverted trigger/decoder behavior), logic-family selection only with verified threshold mapping, pulse-width/frequency display modes.
@@ -34,9 +34,9 @@ As agreed after v0.3.7, tackle the Setup dialog first, followed by Autosetup. Ma
 - [ ] Confirm AC/DC behavior, physical probe selection, keyboard shortcuts, all trigger modes and full live trigger-position range.
 - [ ] Confirm digital match onset/end semantics, input thresholds and all channels.
 - [ ] Measure each provisional fast and slow clock against known signal; verify Stop and rate changes at slow rates.
-- [ ] Investigate full 2 s/div capture only if a supported 50 S/s clock or another trustworthy acquisition method can be verified; present blanks otherwise.
+- [ ] Investigate full 2 s/div capture only if a supported 50 S/s clock or another trustworthy acquisition method can be verified; retain the 1 s/div maximum until verified.
 - [ ] Review stopped/running/waiting/single-complete indicators; consider single Go/Stop toggle per original agreed spec.
-- [ ] Source/pattern changes live where hardware permits safe reconfiguration; currently Stop/Run required.
+- [ ] Bench-verify v0.3.9 live source, pattern, edge, coupling, rate, trigger mode and position; no manual Stop/Run required in the candidate.
 
 ## Priority 3 — Serial protocols
 

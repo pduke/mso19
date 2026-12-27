@@ -2,6 +2,49 @@
 
 Historical versions are development milestones; entries do not imply all introduced behavior was hardware-validated at the time. Detailed original notes are preserved in the [development archive](docs/archive/DEVELOPMENT-NOTES-through-0.3.7.md).
 
+## 0.3.14 — full instrument badge
+
+- Replace the miniature logo with the owner's supplied MSO-19 Linux Edition graphic, proportionally scaled to 192 × 60 logical pixels, using a high-resolution PNG embedded via a GLib resource.
+- Center existing toolbar controls vertically; no extra row or acquisition/settings changes. Check badge text and toolbar fit on the target machine (visual check pending).
+
+## 0.3.13 — instrument logo
+
+- Add a compact original mixed-signal logo at the upper left of the device toolbar: gold analog sine and green logic trace on a dark graticule.
+- Native Cairo drawing, no external image dependencies, no extra toolbar row, and no acquisition or settings changes. Visual check pending.
+
+## 0.3.12 — muted sidebar colors
+
+- Keep bold full-width section headers, using muted gray, blue, amber and green with high-contrast light lettering.
+- Soften the matching borders to 2 pixels and reduced-brightness colors. Preserve layout, readable labels and dark controls; owner screenshot and feedback confirm the revised appearance.
+
+## 0.3.11 — high-contrast sidebar
+
+- Full-width bold silver, blue, amber and green headings for Run/Cursors, Horizontal, Trigger and Vertical.
+- Prominent matching 3-pixel outlines, brighter labels and compact spacing. Keep the dark control backgrounds and existing scroll behavior.
+- No acquisition, viewport, waveform palette or settings changes. Visual validation pending.
+
+## 0.3.10 — full-width timebase
+
+- Restore full-width operation even when an incompatible manual sample rate was selected: selecting a standard Time/div uses Auto; a manual rate that cannot cover it selects Full record.
+- Old incompatible saved pairs restore with Auto. Pending rate changes keep the actual held record filling the plot with accurate axis units.
+- Clamp analog stabilization to the real record, including Full record. Preserve 1 s/div; remove the incomplete 2 s/div view until a slower clock is verified. Migrate saved 2 s/div to 1 s/div with Auto.
+- Host viewport tests cover every clock/timebase combination. No acquisition-register changes; GTK4 build and physical validation pending.
+
+## 0.3.9 — live instrument controls test candidate
+
+- Enable trigger source, digital pattern and edge adjustments during acquisition. Invalid pattern input retains the last valid trigger source and pattern.
+- Coalesce requested capture configuration; cancel a pending record when a hardware setting changes, verify idle, then reconfigure and re-arm. Keep last completed waveform until a matching new frame arrives.
+- Display-only timebase/pan/stabilization and Setup remain responsive even without new captures; actual recorded rate determines the viewport.
+- PTY tests cover cancel/reuse, digital/analog source transitions, clock and AC/DC arm words. GTK4/physical validation pending.
+
+## 0.3.8 — Setup test candidate
+
+- Separate live GTK4 Setup window: Colors and Lines, Logic Analyzer, Cursors, Measurements, Miscellaneous and About.
+- Per-element colors, trace/cursor/grid widths and styles, digital aliases and display-only inversion, pulse-width and period-frequency annotations.
+- Selectable cursor lines and readout groups, selectable region measurements with median, cycle and pulse counts, rise/fall estimates and waveform voltage at A/B.
+- Buffer-relative or trigger-relative horizontal reference, sample-index display and sample-rate visibility.
+- Backward-compatible settings additions. No acquisition-register changes; alternate logic families remain disabled. GUI build and physical validation pending.
+
 ## 0.3.7 — usable GUI checkpoint
 
 - Native dark GUI observed running on the owner's MSO-19.2.

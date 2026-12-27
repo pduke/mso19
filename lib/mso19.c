@@ -374,6 +374,11 @@ static int acquire_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
             const struct reg_value cancel[]={{14,0x91},{14,0x90}};
             r->stage="cancel acquisition";
             if (write_registers(d,cancel,2)<0) return -1;
+            pause_ms(10);
+            r->stage="verify canceled acquisition idle";
+            if (mso19_status(d,&r->last_status)<0) return -1;
+            if ((r->last_status&0xf)!=1) {errno=EPROTO; return -1;}
+            r->stage="canceled acquisition idle";
             errno=ECANCELED;
             return -1;
         }
@@ -631,7 +636,9 @@ int mso19_auto_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
     }
     memset(r, 0, sizeof *r);
     if (acquire_capture(d, samples, r, 1) < 0) {
-        d->auto_configured = 0;
+        /* A cooperative cancellation checked idle after the FSM reset.
+         * Its clock, trigger and DAC configuration are still reusable. */
+        if (errno!=ECANCELED) d->auto_configured = 0;
         return -1;
     }
     return 0;

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- MSO-19 for Linux - embedded artwork
+     Author: Paul Duke
+     Copyright (c) 2026 Paul Duke
+     SPDX-License-Identifier: MIT -->
+<gresources>
+  <gresource prefix="/org/mso19/gui">
+    <file>logo.png</file>
+  </gresource>
+</gresources>

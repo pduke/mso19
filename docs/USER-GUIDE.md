@@ -1,6 +1,6 @@
 # MSO-19 for Linux — User guide
 
-Applies to v0.3.7. This guide describes implemented controls, not the planned Setup or Autosetup features. See the [roadmap](ROADMAP.md) for remaining work.
+Applies to v0.3.14, the instrument-badge test candidate. The new live hardware transitions await bench validation; Autosetup is not implemented. See the [roadmap](ROADMAP.md) for remaining work.
 
 ## 1. Getting started
 
@@ -39,7 +39,7 @@ Expect about two to three triangle periods across a 10 ms-wide plot. The 10-bit 
 
 ## 2. Display and acquisition
 
-The toolbar selects one of three views:
+The MSO-19 Linux Edition badge at the left of the top toolbar is decorative, not a live waveform or a control. The toolbar selects one of three views:
 
 | View | Description |
 |---|---|
@@ -51,13 +51,13 @@ Changing view does not require stopping acquisition. **Run** repeatedly acquires
 
 The status line reports the frame number, effective sample-rate setting, frame rate, hardware trigger type and pending changes when applicable. When a new configuration is pending, the previous valid frame may remain visible. A forced capture is not evidence that a real external edge has triggered.
 
-The control panel scrolls vertically in small windows. Both measurement rows scroll together horizontally at the top; the overlay scrollbars expand on hover. The plot is designed to keep as much useful area as possible.
+The control panel scrolls vertically in small windows. Bold full-width headers with muted color fills, light text and matching outlines distinguish Run/Cursors (gray), Horizontal (blue), Trigger (amber) and Vertical (green). Both measurement rows scroll together horizontally at the top; the overlay scrollbars expand on hover. The plot is designed to keep as much useful area as possible.
 
 ## 3. Horizontal controls
 
-**Time/div** sets the interval per horizontal division. There are ten divisions on the plot. **Full record** displays the captured record's complete time span. Selecting Time/div automatically selects Auto sample rate.
+**Time/div** sets the interval per horizontal division. There are ten divisions on the plot. **Full record** displays the captured record's complete time span. Selecting a standard Time/div automatically selects Auto sample rate. Full record retains the selected rate.
 
-**Sample rate** may be manually overridden. Auto chooses the fastest available setting that aims to cover the selected time window with the 1024 samples. Clock changes are serialized between completed captures. The visible axis uses the record's actual selected rate, not a requested rate that has not yet arrived.
+**Sample rate** may be manually overridden. If the selected rate is too fast to cover the entire chosen timebase, the UI selects Full record and displays the actual record duration across all ten divisions. Selecting a standard timebase again restores Auto. An incompatible saved pair from an older release restores the timebase with Auto. Auto chooses the fastest available setting that aims to cover the selected time window with the 1024 samples. Clock changes are serialized between completed captures. The visible axis uses the record's actual selected rate, not a requested rate that has not yet arrived.
 
 The **Position** slider pans a viewport over the available record and is disabled when there is no extra record to pan. This is display pan, not the vertical T trigger-position control.
 
@@ -69,11 +69,10 @@ Common longer settings:
 | 10 ms | 100 ms | Fast-mode clock estimate |
 | 20–500 ms | 0.2–5 s | Experimental slow-clock settings |
 | 1 s | 10 s | Approximately 100 S/s estimated, 10.23 s record |
-| 2 s (partial) | 20 s | Only the captured approximately 10.23 s is plotted |
 
-The nominal 500 kS/s clock was bench checked at approximately 499.5 kS/s. Other rates have varying levels of verification; the new slow-clock estimates have not been physically timed. Use a suitable known slow signal for these settings; fast signals can alias. A 2 s/div axis does not create missing samples: the unavailable region remains blank.
+The nominal 500 kS/s clock was bench checked at approximately 499.5 kS/s. Other rates have varying levels of verification; the new slow-clock estimates have not been physically timed. Use a suitable known slow signal for these settings; fast signals can alias. The former partial 2 s/div option is removed: a true 20-second record needs a verified rate of approximately 50 S/s or another trustworthy acquisition method. Old preferences selecting 2 s/div migrate to 1 s/div with Auto.
 
-When stopped, changing Time/div requests the next recording parameters; the old waveform remains on its recorded horizontal scale until Run. An analog Stabilize-aligned view may have incomplete coverage. The renderer does not repeat or extrapolate sample data.
+Changing Time/div, pan or Stabilize updates the displayed viewport immediately using the actual captured sample rate. The timebase also requests the next acquisition rate. If the old captured record is shorter than the newly requested timebase, the plot shows the full held record at its actual time scale until the new record arrives; the display labels the held and requested durations. Stabilize cannot translate a viewport beyond the captured record, even at Full record. The renderer neither repeats nor extrapolates samples.
 
 ## 4. Vertical controls
 
@@ -103,7 +102,7 @@ Choose **Analog edge**, Rising or Falling, and a threshold within the signal's a
 
 ### Digital pattern
 
-Stop acquisition before changing the trigger source or pattern. **Digital pattern** uses eight characters, from D7 at the left to D0 at the right.
+Trigger source, pattern and edge can be changed while running. Invalid or incomplete pattern edits retain the last valid source/pattern until corrected. **Digital pattern** uses eight characters, from D7 at the left to D0 at the right.
 
 | Character | Meaning |
 |---|---|
@@ -113,7 +112,7 @@ Stop acquisition before changing the trigger source or pattern. **Digital patter
 
 Examples: `XXXXXXX1` matches D0 high; `XXXXXXX0` matches D0 low; `XXXXXX10` constrains D1 high and D0 low. These first two D0 patterns have been checked on the physical instrument. Other combinations and digital edge/match-transition semantics still need verification.
 
-The analog voltage T line is marked inactive in digital-trigger mode; adjusting it does not change the hardware digital trigger.
+The analog voltage T line is marked inactive in digital-trigger mode; adjusting it does not change the hardware digital trigger. Changing trigger source, pattern, edge, mode, sample rate, position or coupling while running requests the acquisition worker to apply the change. If a record is still filling, the controller is canceled and checked for idle before re-arming; the last complete frame remains visible and is dimmed until a matching new record arrives. Normal/Single may continue to wait if no real trigger occurs. USB device selection and Scan are locked while a session owns the port. Pan has no effect where there is no spare captured record.
 
 ### Trigger position
 
@@ -134,11 +133,22 @@ Vertical T dragging temporarily dims and freezes the visible frame, updates the 
 
 If lines coincide, select A or B and use the fine arrows, or grab T using its separate handle/label. Aligning A and B with T yields zero-relative time readings, subject to display and sample resolution. Moving T alone changes both time references but not A−B.
 
-The first readout row reports analog mean, min, max, peak-to-peak, frequency, period and duty over the whole captured record, not just the visible zoomed area. Frequency/duty are estimated from hysteresis-qualified analog crossings; insufficient or nearly flat signal yields unavailable timing values. These are not calibrated counter measurements. The second row reports A and B times and screen-position voltages, A−B differences, and T voltage. A/B horizontal voltage is **not** necessarily the voltage of the waveform at the A/B time position.
+By default, the first readout row reports analog mean, min, max, peak-to-peak, frequency, period and duty over the whole captured record, not just the visible zoomed area. Setup changes the selected metrics and region. Frequency/duty are estimated from hysteresis-qualified analog crossings; insufficient or nearly flat signal yields unavailable timing values. These are not calibrated counter measurements. The second row reports A and B times and screen-position voltages, A−B differences, and T voltage. A/B horizontal voltage is **not** necessarily the voltage of the waveform at the A/B time position.
 
 ## 7. Settings
 
-Preferences are saved automatically in `~/.config/mso19/settings.conf` (or `$XDG_CONFIG_HOME/mso19/settings.conf`). The app restores device selection by USB serial when possible, view, probe, coupling, scale, offset, rate, timebase, trigger source/mode/edge/level/pattern/position, stabilization, cursor positions and selected cursor, and window geometry. Acquisition starts **stopped**, not automatically armed. Scroll position and new Setup dialog options are not yet preferences.
+Preferences are saved automatically in `~/.config/mso19/settings.conf` (or `$XDG_CONFIG_HOME/mso19/settings.conf`). The app restores device selection by USB serial when possible, view, probe, coupling, scale, offset, rate, timebase, trigger source/mode/edge/level/pattern/position, stabilization, cursor positions and selected cursor, and window geometry. Acquisition starts **stopped**, not automatically armed. Setup options also persist automatically. Scroll position is not saved. Existing version-1 settings retain their previous fields; new options get defaults when absent.
+
+### Setup (v0.3.8)
+
+Open **Setup** on the toolbar. Changes apply as you make them; **Done** closes the window without reverting them. The window is separate from the main instrument and can be used while acquisition runs.
+
+- **Colors and Lines:** choose colors for the analog trace, each digital input, background, grid, text, A/B and both T lines. Line styles and widths are adjustable for drawn lines. Reset restores this first Setup version's default palette; physical lead colors still need independent confirmation.
+- **Logic Analyzer:** assign display aliases (1–12 printable ASCII characters) and independently invert displayed channels. Aliases retain the physical D-number on the plot. Inversion affects only display and its annotations; trigger pattern and raw captured bits never change. The vendor default logic family is fixed until other threshold codes are verified. Normal is the plain trace; Pulse width labels complete high/low intervals; Frequency (high/low) labels high-to-high periods and Frequency (low/high) labels low-to-low periods. Intervals with fewer than two samples per relevant pulse or insufficient label space are omitted; timing uses the selected sample rate estimate.
+- **Cursors:** select the six visible lines and the four readout groups independently. Hidden lines retain their positions and cannot be dragged or moved with arrows. Hidden T still defines the trigger. Hiding readouts does not alter the cursor or hardware.
+- **Measurements:** choose what appears on the first row. Entire buffer is the default; A–B, A–T and B–T select samples between the time markers, in either order. Uncaptured portions are excluded and flagged. Median is the middle calibrated sample value (average of the two middle values for even counts). Analog timing uses 40%/60% Schmitt crossings relative to the region's minimum/maximum. Cycle count is complete rising-to-rising cycles; pulse count is complete high pulses. Frequency/period and duty require resolved high/low intervals; flat, clipped, or insufficiently sampled timing may be unavailable. Rise/fall time estimates use complete 10%–90% voltage transitions with linear interpolation, requiring at least one sampled interval. V@A and V@B interpolate the actual captured voltage at the corresponding time cursor independently of the selected region. Out-of-record and unavailable readings show --. These are exploratory measurements, not calibrated counter results.
+- **Miscellaneous:** choose trigger-relative or buffer-start-relative axis and cursor time; choose time or fractional sample index; show/hide the sample rate in the normal running status. The horizontal timebase and raw trigger behavior do not change.
+- **About:** software version, license, project link and selected instrument identity at the time the window was opened.
 
 ## 8. CLI diagnostics and captures
 

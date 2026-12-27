@@ -9,6 +9,7 @@
  */
 
 #include "waveform.h"
+#include <math.h>
 
 double waveform_voltage(unsigned raw, unsigned vbit_raw, unsigned probe)
 {
@@ -57,16 +58,25 @@ unsigned waveform_auto_rate_stable(double time_div_us)
     return waveform_auto_rate(time_div_us);
 }
 
+int waveform_timebase_fits(unsigned rate,double time_div_us)
+{
+    return rate && isfinite(time_div_us) && time_div_us>=0 &&
+        time_div_us*10.0<=waveform_time_us(MSO19_SAMPLES-1,rate)+1e-6;
+}
+
 waveform_view waveform_viewport(unsigned rate, double time_div_us, double position_pct)
 {
     waveform_view v;
     v.record_us = waveform_time_us(MSO19_SAMPLES-1, rate ? rate : MSO19_DEFAULT_RATE);
-    v.span_us = time_div_us > 0 ? time_div_us*10.0 : v.record_us;
+    /* Keep actual sample spacing and cover the plot with recorded data.
+     * A pending incompatible timebase uses the held record's full extent;
+     * the axis reports that actual extent, never the requested one. */
+    v.span_us = time_div_us > 0 && waveform_timebase_fits(rate,time_div_us) ?
+                 fmin(time_div_us*10.0,v.record_us) : v.record_us;
     if (!(position_pct >= 0)) position_pct = 0;
     if (position_pct > 100) position_pct = 100;
-    /* Pan only within recorded samples. For a wider view, center the data. */
-    v.start_us = (v.record_us - v.span_us) *
-                 (v.span_us < v.record_us ? position_pct/100.0 : 0.5);
+    /* Pan only over spare recorded samples. */
+    v.start_us = (v.record_us-v.span_us)*position_pct/100.0;
     return v;
 }
 
@@ -157,7 +167,7 @@ waveform_view waveform_align_position(waveform_view view, unsigned rate,
         double start=view.start_us+(edge.index-target)*1000000.0/rate;
         /* A window that fits inside the record must stay inside it,
          * or the ends of the trace blink on and off. */
-        if (view.span_us<view.record_us && waveform_view_has_data(view)) {
+        if (view.span_us<=view.record_us && waveform_view_has_data(view)) {
             double last=view.record_us-view.span_us;
             if (start<0) start=0;
             if (start>last) start=last;
@@ -241,4 +251,135 @@ int waveform_frequency(const mso19_sample samples[MSO19_SAMPLES], unsigned rate,
     *hz=(double)cycles*rate/(double)(last-first);
     *duty_pct=100.0*high/(double)(last-first);
     return 1;
+}
+
+/* Interpolation is limited to the actual sample record. */
+double waveform_voltage_at(const mso19_sample samples[MSO19_SAMPLES], unsigned rate,
+                           unsigned vbit, unsigned probe, double time_us)
+{
+    double pos=time_us*rate/1e6;
+    if (!rate || !vbit || !probe || !(pos>=0 && pos<=MSO19_SAMPLES-1)) return NAN;
+    unsigned i=(unsigned)pos;
+    double a=waveform_voltage(samples[i].analog_raw,vbit,probe);
+    if(i==MSO19_SAMPLES-1) return a;
+    double b=waveform_voltage(samples[i+1].analog_raw,vbit,probe);
+    return a+(b-a)*(pos-i);
+}
+
+int waveform_region(const mso19_sample samples[MSO19_SAMPLES], unsigned rate,
+                    unsigned vbit, unsigned probe, double start_us, double end_us,
+                    waveform_report *r)
+{
+    *r=(waveform_report){.mean=NAN,.min=NAN,.max=NAN,.pp=NAN,.median=NAN,
+                        .hz=NAN,.period_ms=NAN,.duty=NAN,.rise_ms=NAN,.fall_ms=NAN};
+    if (!rate || !vbit || !probe || !isfinite(start_us) || !isfinite(end_us)) return 0;
+    double first=fmin(start_us,end_us)*rate/1e6, last=fmax(start_us,end_us)*rate/1e6;
+    if (last<0 || first>MSO19_SAMPLES-1) return 0;
+    unsigned lo=(unsigned)ceil(fmax(0,first-1e-9));
+    unsigned hi=(unsigned)floor(fmin(MSO19_SAMPLES-1,last)+1e-9);
+    if(lo>hi) return 0;
+    unsigned hist[1024]={0}, min=1023,max=0,sum=0,n=hi-lo+1;
+    for(unsigned i=lo;i<=hi;i++) {
+        unsigned raw=samples[i].analog_raw;
+        if(raw>1023) return 0;
+        hist[raw]++; sum+=raw;
+        if(raw<min) min=raw;
+        if(raw>max) max=raw;
+    }
+    r->min=waveform_voltage(max,vbit,probe);
+    r->max=waveform_voltage(min,vbit,probe);
+    r->mean=(512.0-(double)sum/n)*(vbit/1e7)*probe;
+    r->pp=r->max-r->min;
+    unsigned cumulative=0,m1=0,m2=0;
+    for(unsigned i=0;i<1024;i++) {
+        cumulative+=hist[i];
+        if(cumulative>(n-1)/2) {m1=i; break;}
+    }
+    cumulative=0;
+    for(unsigned i=0;i<1024;i++) {
+        cumulative+=hist[i];
+        if(cumulative>n/2) {m2=i; break;}
+    }
+    r->median=(waveform_voltage(m1,vbit,probe)+waveform_voltage(m2,vbit,probe))/2;
+    if(max-min<20 || min==0 || max==1023 || n<4) return 1;
+    /* Positive-going normalized voltage. Schmitt state requires traversal
+     * of 40%–60% before confirming a transition. */
+    double mid=(min+max)/2.0, hyst=(max-min)*.1;
+    int state=0; double rise=-1, fall=-1, first_rise=-1,last_rise=-1, high_sum=0;
+    unsigned complete=0;
+    double up_start=-1,down_start=-1,up_sum=0,down_sum=0;
+    unsigned ups=0,downs=0;
+    r->counts_valid=1;
+    double p=max-samples[lo].analog_raw, amp=max-min;
+    if(samples[lo].analog_raw>=mid+hyst) state=-1;
+    else if(samples[lo].analog_raw<=mid-hyst) state=1;
+    for(unsigned i=lo+1;i<=hi;i++) {
+        double q=max-samples[i].analog_raw;
+        if(p<=amp*.1 && q>amp*.1) up_start=i-1+(amp*.1-p)/(q-p);
+        if(p>=amp*.9 && q<amp*.9) down_start=i-1+(amp*.9-p)/(q-p);
+        if(p<amp*.9 && q>=amp*.9 && up_start>=0) {
+            double t=i-1+(amp*.9-p)/(q-p)-up_start;
+            if(t>=1) {up_sum+=t;ups++;}
+            up_start=-1;
+        }
+        if(p>amp*.1 && q<=amp*.1 && down_start>=0) {
+            double t=i-1+(amp*.1-p)/(q-p)-down_start;
+            if(t>=1) {down_sum+=t;downs++;}
+            down_start=-1;
+        }
+        if(q<amp*.1) up_start=-1;
+        if(q>amp*.9) down_start=-1;
+        p=q;
+        unsigned raw=samples[i].analog_raw;
+        if(raw>=mid+hyst) {
+            if(state==1 && rise>=0) {
+                fall=i;
+                if(fall-rise>=2) r->pulses++;
+                else r->counts_valid=0;
+            }
+            state=-1;
+        } else if(raw<=mid-hyst) {
+            if(state==-1) {
+                if(first_rise<0) first_rise=i;
+                if(rise>=0 && fall>rise && fall-rise>=2 && i-fall>=2) {
+                    r->cycles++;
+                    high_sum+=fall-rise;
+                    last_rise=i;
+                    if(complete==0) first_rise=rise;
+                    complete++;
+                } else if(rise>=0) {
+                    /* Reject a region with unresolved high or low intervals. */
+                    r->counts_valid=0;
+                }
+                rise=i; fall=-1;
+            }
+            state=1;
+        }
+    }
+    if(r->counts_valid && complete && last_rise>first_rise) {
+        r->hz=complete*rate/(last_rise-first_rise);
+        r->period_ms=1000/r->hz;
+        r->duty=100*high_sum/(last_rise-first_rise);
+    }
+    if(ups) r->rise_ms=up_sum/ups*1000/rate;
+    if(downs) r->fall_ms=down_sum/downs*1000/rate;
+    return 1;
+}
+
+size_t waveform_intervals(const mso19_sample samples[MSO19_SAMPLES], unsigned bit,
+                          int inverted, waveform_interval out[MSO19_SAMPLES])
+{
+    if(bit>=8) return 0;
+    unsigned start=0; size_t n=0;
+    int previous=((samples[0].digital>>bit)&1u)^!!inverted;
+    for(unsigned i=1;i<MSO19_SAMPLES;i++) {
+        int current=((samples[i].digital>>bit)&1u)^!!inverted;
+        if(current==previous) continue;
+        if(start) {
+            out[n++]=(waveform_interval){start,i,0,previous};
+            if(n>=2) out[n-2].next=i;
+        }
+        start=i; previous=current;
+    }
+    return n;
 }

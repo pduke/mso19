@@ -20,7 +20,40 @@ int main(int argc, char **argv)
     mso19_device d = {.fd = -1};
     if (mso19_open(&d, argv[1], 500) < 0) { perror("open"); return 2; }
     int rc = 0;
-    if (!strcmp(argv[2], "auto") || !strcmp(argv[2], "edge") || !strcmp(argv[2], "rate") || !strcmp(argv[2], "switch") || !strcmp(argv[2], "trigger") ||
+    if (!strcmp(argv[2],"live-reconfigure") || !strcmp(argv[2],"cancel-busy")) {
+        mso19_capture_report r;
+        mso19_sample samples[MSO19_SAMPLES];
+        rc=mso19_prepare_auto_rate(&d,344,512,0,100,&r);
+        if(rc) goto done;
+        d.cancel_capture=cancel_now;
+        rc=mso19_auto_capture(&d,samples,&r);
+        if(!strcmp(argv[2],"cancel-busy")) {
+            if(rc>=0 || errno!=EPROTO || d.auto_configured) return 3;
+            goto done;
+        }
+        if(rc>=0 || errno!=ECANCELED || !d.auto_configured) return 3;
+        d.cancel_capture=NULL;
+        rc=mso19_auto_set_rate(&d,100000,&r);
+        if(rc) goto done;
+        rc=mso19_auto_set_digital_trigger(&d,1,0xfe,1,&r);
+        if(rc) goto done;
+        d.ac_coupling=1;
+        rc=mso19_auto_capture(&d,samples,&r);
+        if(rc) goto done;
+        rc=mso19_auto_set_digital_trigger(&d,0,0xfe,0,&r);
+        if(rc) goto done;
+        d.ac_coupling=0;
+        rc=mso19_auto_capture(&d,samples,&r);
+        if(rc) goto done;
+        rc=mso19_auto_set_trigger(&d,475,1,&r);
+        if(rc) goto done;
+        rc=mso19_auto_capture(&d,samples,&r);
+        if(!rc) {
+            for(unsigned j=0;j<MSO19_SAMPLES;j++)
+                if(samples[j].analog_raw!=j || samples[j].digital!=(j&255)) return 3;
+            puts("live reconfiguration OK");
+        }
+    } else if (!strcmp(argv[2], "auto") || !strcmp(argv[2], "edge") || !strcmp(argv[2], "rate") || !strcmp(argv[2], "switch") || !strcmp(argv[2], "trigger") ||
         !strcmp(argv[2], "trigger-invalid") || !strcmp(argv[2], "switch-both") || !strcmp(argv[2], "position") || !strcmp(argv[2], "position-invalid") || !strcmp(argv[2], "position-edge") || !strcmp(argv[2], "switch-from-slow") || !strcmp(argv[2], "cancel")) {
         mso19_capture_report r;
         mso19_sample samples[MSO19_SAMPLES];
@@ -79,6 +112,7 @@ int main(int argc, char **argv)
         rc = mso19_status(&d, &s);
         if (!rc) printf("status %02x\n", (unsigned)s);
     }
+done:;
     int saved = errno;
     mso19_close(&d);
     if (rc < 0) { printf("errno %d\n", saved); return 1; }

@@ -25,3 +25,6 @@ __pycache__/
 win-analysis/
 upload/
 mso19-vendor-main.c
+
+# Generated GLib resource source
+/gui/resources.c

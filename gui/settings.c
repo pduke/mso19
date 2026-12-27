@@ -25,7 +25,26 @@
     X(dc_trigger_cv,-6000,6000,0) X(coupling,0,1,0) X(view_mode,0,2,0) X(trigger_sample,0,1020,0) \
     X(cursor_pick,0,1,0) X(cursor_ax,0,10000,3000) X(cursor_bx,0,10000,7000) \
     X(cursor_ay,0,10000,2500) X(cursor_by,0,10000,7500) \
+    X(invert_mask,0,255,0) X(digital_annotation,0,3,0) \
+    X(cursor_lines,0,63,63) X(cursor_readouts,0,15,15) \
+    X(measurements,0,16383,127) X(measurement_region,0,3,0) \
+    X(buffer_reference,0,1,0) X(sample_axis,0,1,0) X(show_rate,0,1,1) \
     X(width,500,10000,1080) X(height,320,10000,780) X(maximized,0,1,0)
+
+static const int default_colors[COLOR_COUNT]={
+    0xffcc45, 0x4de6ad, 0x4de6ad, 0x4de6ad, 0x4de6ad,
+    0x4de6ad, 0x4de6ad, 0x4de6ad, 0x4de6ad, 0x0e141a,
+    0x243840, 0xa1bdc7, 0xf28cd9, 0x8cb3ff, 0xe08f54, 0xff6b3d
+};
+
+int scope_channel_name_valid(const char *name)
+{
+    size_t n=strlen(name);
+    if (!n || n>=SCOPE_NAME_SIZE) return 0;
+    for (size_t i=0;i<n;i++)
+        if ((unsigned char)name[i]<32 || (unsigned char)name[i]>126) return 0;
+    return 1;
+}
 
 void scope_settings_defaults(scope_settings *s)
 {
@@ -34,6 +53,14 @@ void scope_settings_defaults(scope_settings *s)
     FIELDS(DEFAULT)
 #undef DEFAULT
     memcpy(s->digital_pattern,"XXXXXXX1",9);
+    for (int i=0;i<COLOR_COUNT;i++) {
+        s->color[i]=default_colors[i];
+        s->width_px[i]=1;
+        s->style[i]=i==COLOR_T_TIME || i==COLOR_T_VOLT;
+    }
+    s->width_px[COLOR_ANALOG]=2;
+    s->width_px[COLOR_T_VOLT]=2;
+    for (int i=0;i<8;i++) snprintf(s->channel_name[i],SCOPE_NAME_SIZE,"D%d",i);
 }
 
 static int pattern_valid(const char *s)
@@ -79,6 +106,16 @@ int scope_settings_load(const char *path, scope_settings *s)
             if (serial_valid(value)) memcpy(s->serial,value,20);
             continue;
         }
+        int found_name=0;
+        for (int i=0;i<8;i++) {
+            char key[32]; snprintf(key,sizeof key,"channel_name_%d",i);
+            if (!strcmp(line,key)) {
+                if (scope_channel_name_valid(value))
+                    memcpy(s->channel_name[i],value,strlen(value)+1);
+                found_name=1; break;
+            }
+        }
+        if (found_name) continue;
         char *end;
         errno=0;
         long n=strtol(value,&end,10);
@@ -87,6 +124,15 @@ int scope_settings_load(const char *path, scope_settings *s)
 #define READ(field,lo,hi,def) if (!strcmp(line,#field) && n>=lo && n<=hi) s->field=(int)n;
         FIELDS(READ)
 #undef READ
+        for (int i=0;i<COLOR_COUNT;i++) {
+            char key[32];
+            snprintf(key,sizeof key,"color_%d",i);
+            if (!strcmp(line,key) && n>=0 && n<=0xffffff) s->color[i]=(int)n;
+            snprintf(key,sizeof key,"style_%d",i);
+            if (!strcmp(line,key) && n>=0 && n<=2) s->style[i]=(int)n;
+            snprintf(key,sizeof key,"width_%d",i);
+            if (!strcmp(line,key) && n>=1 && n<=4) s->width_px[i]=(int)n;
+        }
     }
     int failed=ferror(f);
     fclose(f);
@@ -95,6 +141,9 @@ int scope_settings_load(const char *path, scope_settings *s)
         errno=failed?EIO:EINVAL;
         return -1;
     }
+    /* Legacy 2 s/div showed a partial 100 S/s record. Migrate to
+     * the longest full-width setting while preserving all other fields. */
+    if(s->timebase==17) {s->timebase=16;s->rate=0;}
     return 0;
 }
 
@@ -113,6 +162,12 @@ int scope_settings_save(const char *path, const scope_settings *s)
 #define WRITE(field,lo,hi,def) if (ok) ok=fprintf(f,#field "=%d\n",s->field)>=0;
         FIELDS(WRITE)
 #undef WRITE
+        for (int i=0;ok && i<COLOR_COUNT;i++)
+            ok=fprintf(f,"color_%d=%d\nstyle_%d=%d\nwidth_%d=%d\n",
+                i,s->color[i],i,s->style[i],i,s->width_px[i])>=0;
+        for (int i=0;ok && i<8;i++)
+            ok=fprintf(f,"channel_name_%d=%s\n",i,scope_channel_name_valid(s->channel_name[i])?
+                s->channel_name[i]:"D?")>=0;
         if (ok) ok=fprintf(f,"digital_pattern=%s\n",pattern_valid(s->digital_pattern)?s->digital_pattern:"XXXXXXX1")>=0;
         if (ok && fflush(f)!=0) ok=0;
         if (ok && fsync(fd)!=0) ok=0;

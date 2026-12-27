@@ -143,6 +143,8 @@ def auto_test(mode="auto", config=CENTERED, clock=CLOCK, extra=(), switch_clock=
             assert actual == expected, (actual.hex(), expected.hex())
         if cancel:
             assert frame(master,10)==bytes.fromhex("40 4c 44 53 7e 2e 51 2e 50 7e")
+            assert frame(master)==STATUS
+            os.write(master,b"\x31")
             stdout,stderr=proc.communicate(timeout=3)
             assert (proc.returncode,stdout.strip())==(1,f"errno {errno.ECANCELED}"),(stdout,stderr)
             print("PASS: cancellation resets controller before returning")
@@ -283,3 +285,54 @@ for args in (["--count","0","stream"], ["--count","10001","stream"], ["--count",
     p = subprocess.run(["./mso19ctl"] + args, capture_output=True)
     assert p.returncode == 2, (args, p.returncode)
 print("PASS: invalid stream count rejected")
+
+
+# Cooperative cancellation followed by live source, pattern, edge, clock and coupling changes.
+def registers(*ops):
+    packet=bytearray.fromhex("40 4c 44 53 7e")
+    for a,v in ops:
+        word=(v&0x3f)|((v&0xc0)<<6)|((a&15)<<8)|(((v^0x20)&0x20)<<1)|(((v^0x80)&0x80)<<7)
+        packet.extend(word.to_bytes(2,"big"))
+    return bytes(packet)+b"\x7e"
+
+def live_reconfigure(busy=False):
+    master,slave=pty.openpty()
+    proc=subprocess.Popen(["./tests/transport",os.ttyname(slave),"cancel-busy" if busy else "live-reconfigure"],
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    def status(value=0x31):
+        assert frame(master)==STATUS
+        os.write(master,bytes([value]))
+    def expect(packet):
+        actual=frame(master,len(packet))
+        assert actual==packet,(actual.hex(),packet.hex())
+    def change(packet):
+        status()
+        expect(packet)
+        status()
+    def captured(couple_ac=False):
+        expect(registers((14,0x11 if couple_ac else 0x91),(14,0x12 if couple_ac else 0x92),(14,0x10 if couple_ac else 0x90)))
+        status(0x36)
+        expect(BUFFER)
+        for i in range(0,len(data),59): os.write(master,data[i:i+59])
+    try:
+        status(0x21); expect(RESET); status(0x21)
+        for packet in (SLOW100,DAC,LOGIC,CENTERED,DC,ARM): expect(packet)
+        expect(registers((14,0x91),(14,0x90)))
+        status(0x34 if busy else 0x31)
+        if not busy:
+            change(registers((9,0x0f),(10,0xe6),(15,0)))
+            change(registers((5,1),(6,0xfe),(3,0),(4,0xe4)))
+            captured(True)
+            change(registers((5,0),(6,0xfe),(3,0),(4,0xe0)))
+            captured()
+            change(registers((3,0xdb),(4,5)))
+            captured()
+        stdout,stderr=proc.communicate(timeout=3)
+        assert (proc.returncode,stdout.strip())==((1,f"errno {errno.EPROTO}") if busy else (0,"live reconfiguration OK")),(stdout,stderr)
+        assert not select.select([master],[],[],0)[0],"unexpected extra TX"
+        print("PASS: cancel refuses non-idle controller" if busy else "PASS: cancel/re-arm, slow-to-fast, digital source/pattern/edge, AC/DC and analog source")
+    finally:
+        if proc.poll() is None: proc.kill(); proc.wait()
+        os.close(master); os.close(slave)
+live_reconfigure()
+live_reconfigure(True)

@@ -25,13 +25,15 @@ double waveform_time_us(size_t index, unsigned sample_rate);
 /* Eight display divisions centered on center_volts; no ADC gain/offset change. */
 double waveform_y_fraction(double volts, double center_volts, double volts_per_div);
 double waveform_axis_voltage(unsigned division, double center_volts, double volts_per_div);
-/* Fixed ten horizontal divisions. 0 time/div means entire capture. */
+/* Fixed ten horizontal divisions. 0 time/div means entire capture.
+ * A request wider than a record displays that full record at its true scale. */
 typedef struct {
     double start_us, span_us, record_us;
 } waveform_view;
 unsigned waveform_auto_rate(double time_div_us);
 /* Auto stabilization favors a record >= twice the visible time. */
 unsigned waveform_auto_rate_stable(double time_div_us);
+int waveform_timebase_fits(unsigned sample_rate, double time_div_us);
 waveform_view waveform_viewport(unsigned sample_rate, double time_div_us, double position_pct);
 /* Keep fixed pre/post-trigger margins while panning a stabilized view. */
 double waveform_guarded_pan_span(waveform_view view);
@@ -62,4 +64,21 @@ void waveform_measure(const mso19_sample samples[MSO19_SAMPLES],
 /* 1 if at least one full period was found. */
 int waveform_frequency(const mso19_sample samples[MSO19_SAMPLES], unsigned rate,
                        double *hz, double *duty_pct);
+/* Region statistics: inclusive sample bounds; NAN for unavailable timing.
+ * Counts refer to complete cycles and complete high pulses in this region. */
+typedef struct {
+    double mean, min, max, pp, median, hz, period_ms, duty, rise_ms, fall_ms;
+    unsigned cycles, pulses;
+    int counts_valid;
+} waveform_report;
+int waveform_region(const mso19_sample samples[MSO19_SAMPLES], unsigned rate,
+                    unsigned vbit, unsigned probe, double start_us, double end_us,
+                    waveform_report *r);
+double waveform_voltage_at(const mso19_sample samples[MSO19_SAMPLES], unsigned rate,
+                           unsigned vbit, unsigned probe, double time_us);
+/* Display-only inversion. A complete interval is bounded by two recorded
+ * transitions; a full period needs a third transition. */
+typedef struct { unsigned first, end, next; int high; } waveform_interval;
+size_t waveform_intervals(const mso19_sample samples[MSO19_SAMPLES], unsigned bit,
+                          int inverted, waveform_interval out[MSO19_SAMPLES]);
 #endif

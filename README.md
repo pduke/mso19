@@ -2,21 +2,22 @@
 
 A standalone native Linux application for the Link Instruments MSO-19 mixed-signal oscilloscope and logic analyzer. Written in C with a GTK4 desktop interface, a native instrument library and a diagnostic command-line tool. No Windows, Wine, Sigrok or JAC runtime is required.
 
-**Current version: 0.3.7 (development checkpoint).**
+**Current version: 0.3.14 (instrument badge test candidate).**
 
-The developer's MSO-19.2 (USB ID `3195:f190`, model 6, revision 0) has been used for physical testing on Debian 12. The v0.3.7 GUI has been built and used at the bench. Other hardware revisions and the slower clock settings require further verification.
+The developer's MSO-19.2 (USB ID `3195:f190`, model 6, revision 0) has been used for physical testing on Debian 12. The v0.3.7 GUI has been built and used at the bench. The v0.3.8 Setup dialog was observed running by the owner; v0.3.9 was observed running; v0.3.10 was observed with a full-width trace on the owner’s instrument; v0.3.11 improved sidebar readability; v0.3.12 muted-sidebar appearance was observed and approved by the owner; v0.3.14 adds the owner-supplied MSO-19 Linux Edition logo. Other hardware revisions and the slower clock settings require further verification.
 
 ## Features
 
 - One analog and eight simultaneous digital channels, with three display modes: MSO, Scope and Digital.
 - Calibrated voltage display, selectable physical probe attenuation and adjustable voltage scale and view center.
-- Analog edge and eight-bit digital pattern triggering; Auto, Normal and Single modes.
+- Analog edge and eight-bit digital pattern triggering; Auto, Normal and Single modes; live source, pattern and edge changes (bench-test candidate).
 - Automatic and manual sample-rate selection; ten horizontal divisions and record pan.
 - Six interactive A/B/T time and voltage cursors, fine adjustment, analog mean/min/max/Vpp/frequency/period/duty measurements.
-- Dark GTK theme, compact control panel, scrollable fixed-width readouts, and automatic local settings persistence.
+- Dark GTK theme, compact high-contrast color-coded control panel, scrollable fixed-width readouts, and automatic local settings persistence.
+- Six-tab Setup window with appearance, logic display, cursors, selectable measurements, horizontal readout preferences and About.
 - Native C library, CLI and synthetic/serial-simulator tests.
 
-The current hardware capture has 1024 simultaneous sample records. The 500 kS/s clock has been checked on the test instrument; alternate rates are nominal or provisional. Slow mode and AC coupling are implemented but not yet fully verified. The 2 s/div selection is a partial-record view, not a continuous 20-second capture.
+The current hardware capture has 1024 simultaneous sample records. The 500 kS/s clock has been checked on the test instrument; alternate rates are nominal or provisional. Slow mode and AC coupling are implemented but not yet fully verified. Time/div automatically selects a compatible clock through 1 s/div. Manual rates that cannot cover the selected timebase switch to Full record. The 2 s/div partial-record option has been removed until a trustworthy slower clock is verified.
 
 ## Build and run
 

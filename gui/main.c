@@ -16,13 +16,16 @@
 #include "mso19.h"
 #include "waveform.h"
 #include "settings.h"
+#include "setup.h"
 
 #define MAX_DEVICES 16u
+#define DIGITAL_SOURCE 0x10000u
 
 typedef struct {
     mso19_sample samples[MSO19_SAMPLES];
     guint64 sequence;
-    unsigned sample_rate, trigger_word;
+    unsigned sample_rate, trigger_word, digital_config;
+    gint mode;
     double fps;
     gboolean forced, digital;
     gint ac;
@@ -32,6 +35,7 @@ typedef struct {
 
 typedef struct {
     GtkApplication *application;
+    GtkWindow *setup_window;
     GtkWidget *window, *device, *probe, *scale, *run, *stop, *scan, *save;
     GtkWidget *coupling, *cursor_readout, *cursor_pick;
     gint requested_ac;
@@ -40,8 +44,8 @@ typedef struct {
     GtkWidget *status, *metrics, *plot, *save_feedback, *trigger, *edge, *trigger_source, *digital_pattern, *rate, *timebase, *position, *rate_hint, *vertical, *clip, *range_hint, *stabilize, *mode, *position_before;
     unsigned trigger_position;
     gint requested_position;
-    gboolean digital_active;
-    uint8_t digital_bits, digital_ignore;
+    gint requested_digital; /* bit 16: digital source; bits 0..7 pattern, 8..15 ignore */
+    gboolean pattern_invalid;
     gint requested_mode; /* 0 auto, 1 normal, 2 single */
     double cursor[2], voltage_cursor[2]; /* plot fractions */
     double visible_div, visible_pan, drag_start_x, drag_start_y;
@@ -63,7 +67,7 @@ typedef struct {
     guint tick, settings_timer;
     scope_settings settings;
     char *settings_path;
-    gboolean restoring, scanning;
+    gboolean restoring, scanning, adjusting_horizontal;
     gboolean draw_reported, draw_frame_reported;
 } App;
 
@@ -90,7 +94,7 @@ static unsigned probe_factor(App *a)
 
 static double time_per_div(App *a)
 {
-    static const double values[] = {0, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000, 2000000};
+    static const double values[] = {0, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000};
     guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(a->timebase));
     return i < G_N_ELEMENTS(values) ? values[i] : 200;
 }
@@ -119,8 +123,7 @@ static gboolean stabilize_enabled(App *a)
 
 static waveform_view display_view(App *a,unsigned rate)
 {
-    gboolean frozen=a->visible.sequence && (!a->thread || a->drag_line==5 ||
-        a->drag_line==6 || a->position_pending || a->threshold_pending || rate!=sample_rate(a));
+    gboolean frozen=a->visible.sequence && (a->drag_line==5 || a->drag_line==6);
     double div=frozen?a->visible_div:time_per_div(a);
     double pos=frozen?a->visible_pan:gtk_range_get_value(GTK_RANGE(a->position));
     gboolean stable=frozen?a->visible_stabilize:stabilize_enabled(a);
@@ -132,6 +135,13 @@ typedef struct { double x,right,top,bottom,end,w,h; } PlotGeometry;
 static PlotGeometry plot_geometry(App *a,int width,int height)
 {
     PlotGeometry g={.x=82,.right=width-22,.top=35};
+    if (a->view_mode!=1) {
+        for(int i=0;i<8;i++) {
+            char def[4]; g_snprintf(def,sizeof def,"D%d",i);
+            if(strcmp(a->settings.channel_name[i],def))
+                g.x=MAX(g.x,32.0+7.0*strlen(a->settings.channel_name[i]));
+        }
+    }
     g.w=g.right-g.x;
     g.h=a->view_mode==2?0:a->view_mode==1?height-g.top-34:(height-95)*.60;
     g.bottom=g.top+g.h;
@@ -157,8 +167,7 @@ static waveform_view plot_view(App *a,double *trigger_us)
     unsigned rate=shown_rate(a);
     waveform_view v=display_view(a,rate);
     double position=a->visible.sequence?a->visible.position:g_atomic_int_get(&a->requested_position);
-    gboolean stable=a->visible.sequence && (!a->thread || a->drag_line>=5 ||
-        a->position_pending || a->threshold_pending || rate!=sample_rate(a))?a->visible_stabilize:stabilize_enabled(a);
+    gboolean stable=a->visible.sequence && a->drag_line>=5 ? a->visible_stabilize:stabilize_enabled(a);
     gboolean aligned=a->visible.sequence && analog_frame(a) && stable &&
         a->visible.matching_edge.found;
     if (aligned) {
@@ -312,10 +321,37 @@ static gboolean opposite_closer(const Frame *f)
     return f->opposite_edge.found && (!f->matching_edge.found || o<m);
 }
 
+typedef struct {
+    App *app;
+    unsigned rate, position, trigger, digital;
+    gint ac, mode;
+} CaptureRequest;
+
+static CaptureRequest capture_request(App *a)
+{
+    return (CaptureRequest){a,(unsigned)g_atomic_int_get(&a->requested_rate),
+        (unsigned)g_atomic_int_get(&a->requested_position),
+        (unsigned)g_atomic_int_get(&a->requested_trigger),
+        (unsigned)g_atomic_int_get(&a->requested_digital),
+        g_atomic_int_get(&a->requested_ac),g_atomic_int_get(&a->requested_mode)};
+}
+static gboolean request_equal(CaptureRequest a,CaptureRequest b)
+{
+    return a.rate==b.rate && a.position==b.position && a.digital==b.digital &&
+        ((a.trigger^b.trigger)&((a.digital&DIGITAL_SOURCE)?0x400u:0x7ffu))==0 &&
+        a.ac==b.ac && a.mode==b.mode;
+}
+static gboolean frame_current(App *a,const Frame *f)
+{
+    CaptureRequest frame={a,f->sample_rate,(unsigned)f->position,f->trigger_word,
+                          f->digital_config,f->ac,f->mode};
+    return request_equal(frame,capture_request(a));
+}
 static int acquisition_cancelled(void *data)
 {
-    App *a=data;
-    return g_atomic_int_get(&a->stop_requested)!=0;
+    CaptureRequest *r=data;
+    return g_atomic_int_get(&r->app->stop_requested)!=0 ||
+        !request_equal(*r,capture_request(r->app));
 }
 
 static gpointer acquisition_worker(gpointer data)
@@ -337,9 +373,11 @@ static gpointer acquisition_worker(gpointer data)
         return NULL;
     }
     d.trigger_position = position;
+    CaptureRequest req=capture_request(a);
+    unsigned digital=0; /* prepare configures analog; first loop applies source. */
     d.cancel_capture=acquisition_cancelled;
-    d.cancel_data=a;
-    d.ac_coupling = g_atomic_int_get(&a->requested_ac);
+    d.cancel_data=&req;
+    d.ac_coupling = req.ac;
     if (mso19_prepare_auto_rate(&d, a->active.dac_offset, trigger & 1023u, (trigger >> 10) & 1u, rate, &report) < 0) {
         g_snprintf(message, sizeof message, "%s: %s",
                    report.stage ? report.stage : "Setup", g_strerror(errno));
@@ -350,25 +388,14 @@ static gpointer acquisition_worker(gpointer data)
         worker_state(a, FALSE, message);
         return NULL;
     }
-    if (a->digital_active) {
-        if (mso19_auto_set_digital_trigger(&d,a->digital_bits,a->digital_ignore,
-                !(trigger&0x400u),&report)<0) {
-            g_snprintf(message,sizeof message,"Digital trigger setup: %s (%s)",
-                       report.stage?report.stage:"unknown",g_strerror(errno));
-            mso19_close(&d);
-            worker_state(a,FALSE,message);
-            return NULL;
-        }
-        g_printerr("Digital trigger armed: pattern=0x%02x ignore=0x%02x\n",
-                   a->digital_bits,a->digital_ignore);
-    }
     g_printerr("Acquisition: configuration complete\n");
     worker_state(a, TRUE, "Acquiring");
     gint64 start = g_get_monotonic_time();
     guint64 count = 0;
     unsigned rejected = 0;
     while (!g_atomic_int_get(&a->stop_requested)) {
-        unsigned requested = (unsigned)g_atomic_int_get(&a->requested_rate);
+        req=capture_request(a);
+        unsigned requested=req.rate;
         if (requested != rate) {
             g_snprintf(message,sizeof message,"Changing sample rate to %g kS/s",requested/1000.0);
             worker_state(a, TRUE, message);
@@ -389,7 +416,7 @@ static gpointer acquisition_worker(gpointer data)
             /* Coalesce further clicks before arming the next capture. */
             continue;
         }
-        unsigned next_position=(unsigned)g_atomic_int_get(&a->requested_position);
+        unsigned next_position=req.position;
         if (next_position!=position) {
             worker_state(a,TRUE,"Changing trigger position");
             if (mso19_auto_set_position(&d,next_position,&report)<0) {
@@ -402,31 +429,40 @@ static gpointer acquisition_worker(gpointer data)
             position=next_position;
             continue;
         }
-        d.ac_coupling = g_atomic_int_get(&a->requested_ac); /* next arm applies it */
-        unsigned requested_trigger=(unsigned)g_atomic_int_get(&a->requested_trigger);
-        if (!a->digital_active && requested_trigger != trigger) {
-            worker_state(a,TRUE,"Changing trigger");
-            if (mso19_auto_set_trigger(&d,requested_trigger & 1023u,
-                                       (requested_trigger >> 10) & 1u,&report)<0) {
+        d.ac_coupling = req.ac; /* next arm applies it */
+        gboolean digital_requested=(req.digital&DIGITAL_SOURCE)!=0;
+        unsigned changed_word=(req.trigger^trigger)&(digital_requested?0x400u:0x7ffu);
+        if (req.digital!=digital || changed_word) {
+            worker_state(a,TRUE,digital_requested?"Changing digital trigger":"Changing analog trigger");
+            int rc=digital_requested ?
+                mso19_auto_set_digital_trigger(&d,req.digital&255,(req.digital>>8)&255,
+                                               !(req.trigger&0x400u),&report) :
+                mso19_auto_set_trigger(&d,req.trigger&1023u,(req.trigger>>10)&1u,&report);
+            if(rc<0) {
                 g_snprintf(message,sizeof message,"%s: %s — Stop/Run or power-cycle",
                            report.stage?report.stage:"Trigger change",g_strerror(errno));
-                g_printerr("%s\n",message);
-                mso19_close(&d);
-                worker_state(a,FALSE,message);
-                return NULL;
+                mso19_close(&d); worker_state(a,FALSE,message); return NULL;
             }
-            trigger=requested_trigger;
-            worker_state(a,TRUE,"Acquiring");
-            /* Coalesce further knob changes before arming. */
+            trigger=req.trigger; digital=req.digital;
+            rejected=0;
             continue;
         }
+        /* Coalesce clicks that occurred during a register transaction. */
+        if(!request_equal(req,capture_request(a))) continue;
         Frame f = {0};
         f.sample_rate = rate;
-        f.trigger_word = trigger;
-        f.digital=a->digital_active;
+        f.trigger_word = req.trigger;
+        f.digital=digital_requested;
+        f.digital_config=digital;
         f.ac=d.ac_coupling;
+        f.mode=req.mode;
         if (mso19_auto_capture(&d, f.samples, &report) < 0) {
-            if (errno==ECANCELED && g_atomic_int_get(&a->stop_requested)) break;
+            if (errno==ECANCELED) {
+                if(g_atomic_int_get(&a->stop_requested)) break;
+                worker_state(a,TRUE,"Changing acquisition settings");
+                rejected=0;
+                continue;
+            }
             g_snprintf(message, sizeof message, "%s: %s — power-cycle before retry",
                        report.stage ? report.stage : "Acquisition", g_strerror(errno));
             mso19_close(&d);
@@ -434,12 +470,13 @@ static gpointer acquisition_worker(gpointer data)
             worker_state(a, FALSE, message);
             return NULL;
         }
+        if(!request_equal(req,capture_request(a)) || g_atomic_int_get(&a->stop_requested)) continue;
         f.sequence = ++count;
         if (count == 1) g_printerr("Acquisition: first complete frame (%u samples)\n",(unsigned)MSO19_SAMPLES);
         f.forced = report.forced != 0;
         f.position = position;
-        unsigned threshold=trigger&1023u;
-        int falling=(trigger>>10)&1u;
+        unsigned threshold=f.trigger_word&1023u;
+        int falling=(f.trigger_word>>10)&1u;
         f.matching_edge=waveform_find_edge(f.samples,threshold,falling,3,(double)position);
         f.opposite_edge=waveform_find_edge(f.samples,threshold,!falling,3,(double)position);
         if (count==1 || count%50==0) {
@@ -449,11 +486,11 @@ static gpointer acquisition_worker(gpointer data)
             g_printerr("Trigger check: frame %" G_GUINT64_FORMAT " rate=%u hardware=%s wanted=%s @%u; matching=%s opposite=%s\n",
                        count,rate,f.forced?"forced":"normal",falling?"falling":"rising",threshold,same,other);
         }
-        int mode = g_atomic_int_get(&a->requested_mode);
+        int mode = req.mode;
         /* The hardware can fire on noise on the wrong slope. Drop those,
          * but show one after 10 in a row so the screen cannot freeze. */
         double miss = f.matching_edge.index - f.position;
-        if (rate>=10000 && !a->digital_active && !f.forced && (!f.matching_edge.found || miss > 40 || miss < -40) &&
+        if (rate>=10000 && !f.digital && !f.forced && (!f.matching_edge.found || miss > 40 || miss < -40) &&
             ++rejected < 10)
             continue;
         rejected = 0;
@@ -466,8 +503,8 @@ static gpointer acquisition_worker(gpointer data)
         g_mutex_lock(&a->mutex);
         a->shared = f;
         g_mutex_unlock(&a->mutex);
-        if (mode == 2) break;
-        if (mode) worker_state(a, TRUE, "Acquiring");
+        if (mode == 2 && request_equal(req,capture_request(a))) break;
+        worker_state(a, TRUE, "Acquiring");
     }
     mso19_close(&d);
     worker_state(a, FALSE, "Stopped");
@@ -475,41 +512,66 @@ static gpointer acquisition_worker(gpointer data)
     return NULL;
 }
 
+static void metric_field(char *buf,size_t size,const char *name,double value,
+                         int width,int decimals,const char *unit)
+{
+    char field[100], number[32];
+    if(isfinite(value)) {
+        gboolean signed_v=!strcmp(unit,"V") && strcmp(name,"Vpp");
+        g_snprintf(number,sizeof number,signed_v?"%+*.*f":"%*.*f",width,decimals,value);
+    }
+    else g_snprintf(number,sizeof number,"%*s",width,"--");
+    g_snprintf(field,sizeof field,"%s %s%s%s  ",name,number,*unit?" ":"",unit);
+    g_strlcat(buf,field,size);
+}
 static void refresh_metrics(App *a)
 {
-    if (!a->visible.sequence) {
-        char blank[256];
-        g_snprintf(blank,sizeof blank,"Mean %9s V  Min %9s V  Max %9s V  Vpp %9s V  Freq %10s Hz  Period %12s ms  Duty %6s %%","--","--","--","--","--","--","--");
-        set_label(a->metrics,blank);
-        set_label(a->clip,"");
-        gtk_widget_set_sensitive(a->save, FALSE);
-        return;
-    }
-    waveform_stats s;
-    waveform_measure(a->visible.samples, a->visible_vbit, record_probe(a), &s);
-    char buf[256], hz_text[16],period_text[20], duty_text[16];
-    double hz, duty;
-    if (waveform_frequency(a->visible.samples, a->visible_rate, &hz, &duty)) {
-        g_snprintf(hz_text,sizeof hz_text,"%10.1f",hz);
-        g_snprintf(period_text,sizeof period_text,"%12.4f",1000.0/hz);
-        g_snprintf(duty_text,sizeof duty_text,"%6.1f",duty);
-    } else {
-        g_snprintf(hz_text,sizeof hz_text,"%10s","--");
-        g_snprintf(period_text,sizeof period_text,"%12s","--");
-        g_snprintf(duty_text,sizeof duty_text,"%6s","--");
-    }
-    g_snprintf(buf,sizeof buf,
-               "Mean %+9.4f V  Min %+9.4f V  Max %+9.4f V  Vpp %9.4f V  Freq %s Hz  Period %s ms  Duty %s %%",
-               s.mean_v,s.min_v,s.max_v,s.pp_v,hz_text,period_text,duty_text);
-    set_label(a->metrics,buf);
-    if (s.clipped_positive || s.clipped_negative) {
-        char clip[96];
-        g_snprintf(clip,sizeof clip,"ADC CLIP%s%s (%u samples)",
-                   s.clipped_positive?" +":"",s.clipped_negative?" −":"",
-                   s.clipped_positive+s.clipped_negative);
-        set_label(a->clip,clip);
+    char buf[1024]="";
+    waveform_report r={.mean=NAN,.min=NAN,.max=NAN,.pp=NAN,.median=NAN,.hz=NAN,
+                       .period_ms=NAN,.duty=NAN,.rise_ms=NAN,.fall_ms=NAN};
+    double va=NAN,vb=NAN;
+    gboolean region_partial=FALSE;
+    if (a->visible.sequence) {
+        double trigger;
+        waveform_view view=plot_view(a,&trigger);
+        double at=view.start_us+view.span_us*a->cursor[0];
+        double bt=view.start_us+view.span_us*a->cursor[1];
+        double first=0,last=view.record_us;
+        switch(a->settings.measurement_region) {
+        case 1:first=at;last=bt;break;
+        case 2:first=at;last=trigger;break;
+        case 3:first=bt;last=trigger;break;
+        }
+        region_partial=MIN(first,last)<-1e-6 || MAX(first,last)>view.record_us+1e-6;
+        waveform_region(a->visible.samples,a->visible_rate,a->visible_vbit,
+                        record_probe(a),first,last,&r);
+        va=waveform_voltage_at(a->visible.samples,a->visible_rate,a->visible_vbit,record_probe(a),at);
+        vb=waveform_voltage_at(a->visible.samples,a->visible_rate,a->visible_vbit,record_probe(a),bt);
+        waveform_stats stats;
+        waveform_measure(a->visible.samples,a->visible_vbit,record_probe(a),&stats);
+        if(stats.clipped_positive || stats.clipped_negative) {
+            char clip[96];
+            g_snprintf(clip,sizeof clip,"ADC CLIP%s%s (%u samples)",
+                stats.clipped_positive?" +":"",stats.clipped_negative?" −":"",
+                stats.clipped_positive+stats.clipped_negative);
+            set_label(a->clip,clip);
+        } else set_label(a->clip,"");
     } else set_label(a->clip,"");
-    gtk_widget_set_sensitive(a->save, TRUE);
+    const char *names[MEAS_COUNT]={"Mean","Min","Max","Vpp","Freq","Period","Duty","Median",
+                                  "Cycles","Pulses","Rise","Fall","V@A","V@B"};
+    const char *units[MEAS_COUNT]={"V","V","V","V","Hz","ms","%","V","","","ms","ms","V","V"};
+    const int widths[MEAS_COUNT]={9,9,9,9,10,12,6,9,6,6,12,12,9,9};
+    const int decimals[MEAS_COUNT]={4,4,4,4,1,4,1,4,0,0,4,4,4,4};
+    double values[MEAS_COUNT]={r.mean,r.min,r.max,r.pp,r.hz,r.period_ms,r.duty,r.median,
+        r.counts_valid?r.cycles:NAN,r.counts_valid?r.pulses:NAN,r.rise_ms,r.fall_ms,va,vb};
+    for(int i=0;i<MEAS_COUNT;i++) if(a->settings.measurements&(1<<i))
+        metric_field(buf,sizeof buf,names[i],values[i],widths[i],decimals[i],units[i]);
+    if(a->settings.measurement_region && a->settings.measurements)
+        g_strlcat(buf,a->settings.measurement_region==1?"[A–B]":
+                     a->settings.measurement_region==2?"[A–T]":"[B–T]",sizeof buf);
+    if(region_partial && a->settings.measurements) g_strlcat(buf," (partial record)",sizeof buf);
+    set_label(a->metrics,*buf?buf:" ");
+    gtk_widget_set_sensitive(a->save,a->visible.sequence!=0);
 }
 
 static void select_device(App *a)
@@ -581,13 +643,15 @@ static void run_clicked(GtkButton *button, gpointer data)
         g_printerr("Run blocked: trigger level outside ADC range\n");
         return;
     }
-    a->digital_active=gtk_drop_down_get_selected(GTK_DROP_DOWN(a->trigger_source))==1;
-    if (a->digital_active && !parse_digital_pattern(
-            gtk_editable_get_text(GTK_EDITABLE(a->digital_pattern)),
-            &a->digital_bits,&a->digital_ignore)) {
+    gboolean digital=gtk_drop_down_get_selected(GTK_DROP_DOWN(a->trigger_source))==1;
+    uint8_t bits=0,ignore=0;
+    if (digital && !parse_digital_pattern(
+            gtk_editable_get_text(GTK_EDITABLE(a->digital_pattern)),&bits,&ignore)) {
         set_label(a->status,"Digital pattern must be 8 characters (D7..D0: 0, 1, X), at least one 0/1");
         return;
     }
+    g_atomic_int_set(&a->requested_digital,digital?(gint)(DIGITAL_SOURCE|bits|((unsigned)ignore<<8)):0);
+    a->pattern_invalid=FALSE;
     a->initial_trigger=raw | (gtk_drop_down_get_selected(GTK_DROP_DOWN(a->edge))==1?0x400u:0u);
     g_atomic_int_set(&a->requested_trigger,(gint)a->initial_trigger);
     a->trigger_position=(unsigned)g_atomic_int_get(&a->requested_position);
@@ -617,9 +681,6 @@ static void run_clicked(GtkButton *button, gpointer data)
     gtk_widget_set_sensitive(a->stop, TRUE);
     gtk_widget_set_sensitive(a->scan, FALSE);
     gtk_widget_set_sensitive(a->device, FALSE);
-    gtk_widget_set_sensitive(a->trigger_source,FALSE);
-    gtk_widget_set_sensitive(a->digital_pattern,FALSE);
-    if (a->digital_active) gtk_widget_set_sensitive(a->edge,FALSE);
     refresh_metrics(a);
     refresh_voltage_controls(a);
     refresh_time_controls(a);
@@ -640,31 +701,38 @@ static void refresh_cursor_readout(App *a)
     double trigger_us;
     waveform_view view=plot_view(a,&trigger_us);
     trigger_us=cursor_reference(a,view,trigger_us);
-    double t[2],volts[2];
+    if(a->settings.buffer_reference) trigger_us=0;
+    double t[2],volts[2],mult=a->settings.sample_axis?shown_rate(a)/1e6:1/1000.0;
     for (int i=0;i<2;i++) {
-        t[i]=waveform_cursor_time(view,a->cursor[i],trigger_us);
-        if(fabs(t[i])<.05) t[i]=0;
+        t[i]=waveform_cursor_time(view,a->cursor[i],trigger_us)*mult;
+        if(fabs(t[i])<0.00005) t[i]=0;
         volts[i]=waveform_cursor_voltage(a->voltage_cursor[i],vertical_center(a),volts_per_div(a));
     }
-    gboolean show_a=a->view_mode!=2;
-    char readings[256];
-    /* Fixed widths and decimal counts keep the fields stationary. At all
-     * supported timebases these fields cover the entire display range. */
-    if (show_a)
-        g_snprintf(readings,sizeof readings,
-            "A %+12.4f ms %+9.4f V  B %+12.4f ms %+9.4f V  A-B %+12.4f ms %+9.4f V  T %+9.4f V",
-            t[0]/1000,volts[0],t[1]/1000,volts[1],(t[0]-t[1])/1000,volts[0]-volts[1],
-            gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger)));
-    else
-        g_snprintf(readings,sizeof readings,"A %+12.4f ms %9s V  B %+12.4f ms %9s V  A-B %+12.4f ms %9s V  T %9s V",
-                   t[0]/1000,"--",t[1]/1000,"--",(t[0]-t[1])/1000,"--","--");
-    set_label(a->cursor_readout,readings);
+    const char *unit=a->settings.sample_axis?"smp":"ms";
+    char readings[512]="",f[96],v[32];
+    const char *names[]={"A","B","A-B"};
+    for(int i=0;i<3;i++) if(a->settings.cursor_readouts&(1<<i)) {
+        double time=i<2?t[i]:t[0]-t[1], voltage=i<2?volts[i]:volts[0]-volts[1];
+        if(a->view_mode!=2) g_snprintf(v,sizeof v,"%+9.4f",voltage);
+        else g_snprintf(v,sizeof v,"%9s","--");
+        g_snprintf(f,sizeof f,"%s %+12.4f %s %s V  ",names[i],time,unit,v);
+        g_strlcat(readings,f,sizeof readings);
+    }
+    if(a->settings.cursor_readouts&8) {
+        if(a->view_mode!=2) g_snprintf(v,sizeof v,"%+9.4f",gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger)));
+        else g_snprintf(v,sizeof v,"%9s","--");
+        g_snprintf(f,sizeof f,"T %s V",v);
+        g_strlcat(readings,f,sizeof readings);
+    }
+    set_label(a->cursor_readout,*readings?readings:" ");
 }
 
 static gboolean update_ui(gpointer data)
 {
     App *a = data;
     refresh_cursor_readout(a);
+    if(a->settings.measurement_region || (a->settings.measurements&((1<<MEAS_AT_A)|(1<<MEAS_AT_B))))
+        refresh_metrics(a);
     if (!a->thread) return G_SOURCE_CONTINUE;
     Frame f;
     char state[256], message[320];
@@ -674,13 +742,13 @@ static gboolean update_ui(gpointer data)
     working = a->working;
     g_strlcpy(state, a->worker_message, sizeof state);
     g_mutex_unlock(&a->mutex);
-    if (a->position_pending && f.sequence && f.position==g_atomic_int_get(&a->requested_position))
+    if (a->position_pending && f.sequence && frame_current(a,&f))
         a->position_pending=FALSE;
-    if (a->threshold_pending && f.sequence && f.trigger_word==(unsigned)g_atomic_int_get(&a->requested_trigger))
+    if (a->threshold_pending && f.sequence && frame_current(a,&f))
         a->threshold_pending=FALSE;
     if (f.sequence && f.sequence != a->visible.sequence && a->drag_line<5 &&
         !a->position_pending && !a->threshold_pending &&
-        (!working || !a->visible.sequence || f.sample_rate==sample_rate(a))) {
+        (!working || frame_current(a,&f))) {
         if (!a->visible.sequence)
             g_printerr("Display: received first frame\n");
         gboolean rate_changed = !a->visible.sequence || a->visible_rate != f.sample_rate;
@@ -705,11 +773,13 @@ static gboolean update_ui(gpointer data)
         set_label(a->status,state);
     } else if (working && (a->position_pending || a->threshold_pending || a->drag_line>=5)) {
         set_label(a->status,a->drag_line>=5?"Trigger adjustment — display held":"Applying trigger adjustment…");
+    } else if (working && a->pattern_invalid) {
+        set_label(a->status,"Invalid digital pattern — last valid source/pattern retained");
     } else if (working && g_str_has_prefix(state,"Waiting for trigger")) {
         set_label(a->status,state);
     } else if (working && f.sequence) {
         char check[112];
-        if (a->digital_active) {
+        if (f.digital) {
             g_snprintf(check,sizeof check,"Digital pattern D7..D0");
         } else if (f.matching_edge.found) {
             g_snprintf(check,sizeof check,"%s %s %.0f%s",
@@ -718,12 +788,15 @@ static gboolean update_ui(gpointer data)
                        opposite_closer(&f)?" (opposite nearer center)":"");
         } else g_snprintf(check,sizeof check,"No matching edge%s",f.opposite_edge.found?" (opposite found)":"");
         waveform_view coverage=display_view(a,f.sample_rate);
-        if (!a->digital_active && stabilize_enabled(a) && f.matching_edge.found)
+        if (!f.digital && stabilize_enabled(a) && f.matching_edge.found)
             coverage=waveform_align_position(coverage,f.sample_rate,f.matching_edge,f.position==503?511.5:f.position);
-        g_snprintf(message,sizeof message,"Frame %" G_GUINT64_FORMAT " • %g S/s%s • %.1f fps • %s • %s%s%s",
-                   f.sequence,(double)f.sample_rate,f.sample_rate<10000?" (est.)":"",f.fps,f.forced?"Auto-forced":"HW normal",check,
+        char rate_text[64]="";
+        if(a->settings.show_rate)
+            g_snprintf(rate_text,sizeof rate_text," • %g S/s%s",(double)f.sample_rate,f.sample_rate==500000?"":" (est.)");
+        g_snprintf(message,sizeof message,"Frame %" G_GUINT64_FORMAT "%s • %.1f fps • %s • %s%s%s",
+                   f.sequence,rate_text,f.fps,f.forced?"Auto-forced":"HW normal",check,
                    waveform_view_has_data(coverage)?"":" • Partial record",
-                   f.trigger_word!=(unsigned)g_atomic_int_get(&a->requested_trigger)?" • Trigger pending":"");
+                   !frame_current(a,&f)?" • Settings pending":"");
         set_label(a->status, message);
     } else {
         set_label(a->status, state);
@@ -769,6 +842,7 @@ static void device_or_probe_changed(GObject *object, GParamSpec *pspec, gpointer
         request_trigger(a);
         refresh_metrics(a);
         refresh_voltage_controls(a);
+        gtk_widget_queue_draw(a->plot);
         queue_settings_save(a);
         return;
     }
@@ -825,7 +899,18 @@ static void position_changed(GtkRange *range, gpointer data)
 
 static void request_trigger(App *a)
 {
-    if (a->thread && !a->digital_active && a->drag_line!=6) {
+    gboolean digital=gtk_drop_down_get_selected(GTK_DROP_DOWN(a->trigger_source))==1;
+    uint8_t bits=0,ignore=0;
+    gboolean valid=parse_digital_pattern(gtk_editable_get_text(GTK_EDITABLE(a->digital_pattern)),&bits,&ignore);
+    a->pattern_invalid=digital&&!valid;
+    gtk_widget_set_tooltip_text(a->edge,digital?
+        "Digital match transition (polarity awaits hardware verification)":
+        "Analog trigger voltage edge");
+    if (a->pattern_invalid) gtk_widget_add_css_class(a->digital_pattern,"error");
+    else gtk_widget_remove_css_class(a->digital_pattern,"error");
+    if (!digital || valid)
+        g_atomic_int_set(&a->requested_digital,digital?(gint)(DIGITAL_SOURCE|bits|((unsigned)ignore<<8)):0);
+    if (a->thread && a->drag_line!=6) {
         unsigned raw;
         if (waveform_trigger_raw(gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger)),
                                  a->active.vbit_raw,a->visible_probe,&raw)==0) {
@@ -880,14 +965,16 @@ static void line(cairo_t *cr, double x1, double y1, double x2, double y2)
 
 static void settings_selection_changed(GObject *object, GParamSpec *pspec, gpointer data)
 {
-    (void)object; (void)pspec;
-    queue_settings_save(data);
+    (void)pspec;
+    App *a=data;
+    if(object==G_OBJECT(a->trigger_source)) request_trigger(a);
+    else queue_settings_save(a);
 }
 
 static void settings_text_changed(GtkEditable *editable, gpointer data)
 {
     (void)editable;
-    queue_settings_save(data);
+    request_trigger(data);
 }
 
 static void mode_changed(GObject *object, GParamSpec *pspec, gpointer data)
@@ -916,8 +1003,8 @@ static int cursor_hit(App *a,double px,double py)
                  cursor_y(g,trigger_y_fraction(a))};
     /* The analog threshold has an exclusive handle at the right edge;
      * the time trigger has a separate top handle. */
-    if(g.h>4 && fabs(px-(g.right-8))<=12 && fabs(py-ys[2])<=9) return 6;
-    if (fabs(px-tx)<=8 && fabs(py-(g.top+10))<=8) return 5;
+    if((a->settings.cursor_lines&32) && g.h>4 && fabs(px-(g.right-8))<=12 && fabs(py-ys[2])<=9) return 6;
+    if ((a->settings.cursor_lines&16) && fabs(px-tx)<=8 && fabs(py-(g.top+10))<=8) return 5;
     int selected=a->cursor_pick && gtk_drop_down_get_selected(GTK_DROP_DOWN(a->cursor_pick))==1?1:0;
     int order[]={selected,1-selected,2}; /* Select A or B to disambiguate coincident lines. */
     double best=8.01;
@@ -925,10 +1012,10 @@ static int cursor_hit(App *a,double px,double py)
     for (int j=0;j<3;j++) {
         int i=order[j];
         double dx=fabs(px-xs[i]);
-        if (dx<best) {best=dx;hit=i==2?5:i+1;}
+        if ((a->settings.cursor_lines&(i==2?16:1<<i)) && dx<best) {best=dx;hit=i==2?5:i+1;}
         if (g.h>4 && py<=g.bottom+2) {
             double dy=fabs(py-ys[i]);
-            if (dy<best) {best=dy;hit=i==2?6:i+3;}
+            if ((a->settings.cursor_lines&(i==2?32:1<<(i+2))) && dy<best) {best=dy;hit=i==2?6:i+3;}
         }
     }
     return hit;
@@ -972,6 +1059,11 @@ static void drag_begin(GtkGestureDrag *gesture,double x,double y,gpointer data)
     }
     a->drag_start_x=x;a->drag_start_y=y;
     a->drag_position=(unsigned)g_atomic_int_get(&a->requested_position);
+    if(hit>=5) {
+        a->visible_div=time_per_div(a);
+        a->visible_pan=gtk_range_get_value(GTK_RANGE(a->position));
+        a->visible_stabilize=stabilize_enabled(a);
+    }
     a->drag_line=hit;
     if (a->drag_line==1 || a->drag_line==2)
         gtk_drop_down_set_selected(GTK_DROP_DOWN(a->cursor_pick),a->drag_line-1);
@@ -1015,7 +1107,7 @@ static void drag_end(GtkGestureDrag *gesture,double dx,double dy,gpointer data)
     a->drag_line=0;
     if (line==6) {
         request_trigger(a);
-        a->threshold_pending=a->thread && !a->digital_active && a->visible.sequence &&
+        a->threshold_pending=a->thread && !(g_atomic_int_get(&a->requested_digital)&DIGITAL_SOURCE) && a->visible.sequence &&
             a->visible.trigger_word!=(unsigned)g_atomic_int_get(&a->requested_trigger);
     }
     queue_settings_save(a);
@@ -1032,8 +1124,8 @@ static void drag_cancel(GtkGesture *gesture,GdkEventSequence *sequence,gpointer 
 static void arrow_step(App *a)
 {
     int i=gtk_drop_down_get_selected(GTK_DROP_DOWN(a->cursor_pick))==1;
-    a->cursor[i]=fraction(a->cursor[i]+a->arrow_dx*.001); /* 1/100 horizontal division */
-    if (a->view_mode!=2) a->voltage_cursor[i]=fraction(a->voltage_cursor[i]+a->arrow_dy*.00125);
+    if(a->settings.cursor_lines&(1<<i)) a->cursor[i]=fraction(a->cursor[i]+a->arrow_dx*.001); /* 1/100 horizontal division */
+    if (a->view_mode!=2 && (a->settings.cursor_lines&(1<<(i+2)))) a->voltage_cursor[i]=fraction(a->voltage_cursor[i]+a->arrow_dy*.00125);
     gtk_widget_queue_draw(a->plot);
     queue_settings_save(a);
 }
@@ -1117,26 +1209,91 @@ static void coupling_changed(GObject *object, GParamSpec *pspec, gpointer data)
     queue_settings_save(a);
 }
 
-/* As on a bench scope, time/div picks the sample rate so the trace fills the screen. */
-static void timebase_selected(GObject *object, GParamSpec *pspec, gpointer data)
+/* The last adjusted control is authoritative. Time/div uses Auto.
+ * A manual clock that cannot cover the selected timebase switches to
+ * Full record; it is never allowed to make a postage-stamp trace. */
+static void horizontal_changed(GObject *object,GParamSpec *pspec,gpointer data)
 {
-    (void)object; (void)pspec;
+    (void)pspec;
     App *a=data;
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->rate),0);
+    if(a->adjusting_horizontal) return;
+    a->adjusting_horizontal=TRUE;
+    if(object==G_OBJECT(a->timebase)) {
+        if(gtk_drop_down_get_selected(GTK_DROP_DOWN(a->timebase))!=0)
+            gtk_drop_down_set_selected(GTK_DROP_DOWN(a->rate),0);
+    } else if(gtk_drop_down_get_selected(GTK_DROP_DOWN(a->rate))!=0 &&
+            !waveform_timebase_fits(sample_rate(a),time_per_div(a)))
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(a->timebase),0);
+    a->adjusting_horizontal=FALSE;
+    display_changed(object,NULL,a);
+}
+
+static void format_duration(char *buf,size_t size,double us)
+{
+    if(us>=1000000) g_snprintf(buf,size,"%.4g s",us/1000000.0);
+    else if(us>=1000) g_snprintf(buf,size,"%.4g ms",us/1000.0);
+    else g_snprintf(buf,size,"%.4g us",us);
+}
+
+static void plot_color(App *a,cairo_t *cr,int role,gboolean dim)
+{
+    int c=a->settings.color[role], bg=a->settings.color[COLOR_BACKGROUND];
+    double k=dim?.5:1;
+    rgb(cr,(((c>>16)&255)*k+((bg>>16)&255)*(1-k))/255,
+           (((c>>8)&255)*k+((bg>>8)&255)*(1-k))/255,
+           ((c&255)*k+(bg&255)*(1-k))/255);
+}
+static void plot_pen(App *a,cairo_t *cr,int role,gboolean dim)
+{
+    plot_color(a,cr,role,dim);
+    cairo_set_line_width(cr,a->settings.width_px[role]);
+    const double dash[]={6,4},dot[]={1,3};
+    int style=a->settings.style[role];
+    cairo_set_dash(cr,style==1?dash:style==2?dot:NULL,style?2:0,0);
+}
+static void digital_labels(App *a,cairo_t *cr,waveform_view view,unsigned rate,
+                           unsigned bit,double x,double w,double y,double lane)
+{
+    if(!a->settings.digital_annotation || lane<16 || !rate) return;
+    waveform_interval intervals[MSO19_SAMPLES];
+    size_t n=waveform_intervals(a->visible.samples,bit,(a->settings.invert_mask>>bit)&1,intervals);
+    double last_right=x;
+    for(size_t i=0;i<n;i++) {
+        waveform_interval p=intervals[i];
+        int mode=a->settings.digital_annotation;
+        unsigned end=mode==1?p.end:p.next;
+        if(!end || (mode==2&&!p.high) || (mode==3&&p.high)) continue;
+        unsigned length=end-p.first;
+        if(length<2 || (mode!=1 && (p.end-p.first<2 || end-p.end<2))) continue;
+        double left=x+w*waveform_x_fraction(p.first,rate,view);
+        double right=x+w*waveform_x_fraction(end,rate,view);
+        if(left<x || right>x+w || right-left<40) continue;
+        char b[32];
+        if(mode==1) {
+            double us=1e6*length/rate;
+            if(us>=1000) g_snprintf(b,sizeof b,"%.3g ms",us/1000);
+            else g_snprintf(b,sizeof b,"%.3g us",us);
+        } else g_snprintf(b,sizeof b,"%.4g Hz",(double)rate/length);
+        cairo_text_extents_t ext; cairo_text_extents(cr,b,&ext);
+        double px=(left+right-ext.width)/2;
+        if(px<last_right+4 || ext.width+6>right-left) continue;
+        plot_text(cr,px,y+lane*.57,b);
+        last_right=px+ext.width;
+    }
 }
 
 static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
 {
     (void)area;
     App *a = data;
-    rgb(cr, .055, .078, .10);
+    plot_color(a,cr,COLOR_BACKGROUND,FALSE);
     cairo_paint(cr);
     if (!a->draw_reported) {
         g_printerr("Display: drawing area allocated %d x %d\n",width,height);
         a->draw_reported = TRUE;
     }
     if (width < 240 || height < 240) {
-        rgb(cr, .72, .81, .84);
+        plot_color(a,cr,COLOR_TEXT,FALSE);
         cairo_set_font_size(cr, 12);
         plot_text(cr, 8, 20, "Enlarge window");
         return;
@@ -1153,7 +1310,7 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
     char b[64];
     cairo_select_font_face(cr,"monospace",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(cr, 11);
-    rgb(cr,.63,.74,.78);
+    plot_color(a,cr,COLOR_TEXT,FALSE);
     if (show_a)
         g_snprintf(b,sizeof b,"A1   %.3g V/div  •  %s",vdiv,
             (a->visible.sequence?a->visible.ac:g_atomic_int_get(&a->requested_ac))?"AC":"DC");
@@ -1163,64 +1320,70 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
     cairo_set_line_width(cr,0.8);
     for (int i=0;i<=10;i++) {
         double xx=x+w*i/10.0;
-        rgb(cr,.14,.22,.25);
+        plot_pen(a,cr,COLOR_GRID,FALSE);
         line(cr,xx,top,xx,digital_top+lane*8);
     }
     for (int i=0;show_a && i<=8;i++) {
         double y=top+h*i/8.0;
-        rgb(cr,i==4?.20:.14,i==4?.30:.22,i==4?.33:.25);
+        plot_pen(a,cr,COLOR_GRID,FALSE);
         line(cr,x,y,right,y);
-        rgb(cr,.61,.73,.77);
+        plot_color(a,cr,COLOR_TEXT,FALSE);
         double grid_v = waveform_axis_voltage((unsigned)i,zero_center,vdiv);
         g_snprintf(b,sizeof b,vdiv<0.05?"%+.3f V":"%+.2f V",grid_v);
         plot_text(cr,5,y+4,b);
     }
     double ground_y = top+h*waveform_y_fraction(0,zero_center,vdiv);
     if (show_a && ground_y >= top && ground_y <= bottom) {
-        rgb(cr,.33,.43,.47);
+        plot_pen(a,cr,COLOR_GRID,FALSE);
         line(cr,x,ground_y,right,ground_y);
         plot_text(cr,x+2,ground_y-3,"0 V");
     }
     for (int i=0;show_d && i<8;i++) {
         double y=digital_top+i*lane;
-        rgb(cr,.14,.22,.25);
+        plot_pen(a,cr,COLOR_GRID,FALSE);
         line(cr,x,y+lane,right,y+lane);
-        rgb(cr,.49,.80,.72);
-        g_snprintf(b,sizeof b,"D%d",i);
-        plot_text(cr,39,y+lane*.70,b);
+        plot_color(a,cr,COLOR_D0+i,FALSE);
+        char def[4]; g_snprintf(def,sizeof def,"D%d",i);
+        if(strcmp(a->settings.channel_name[i],def))
+            g_snprintf(b,sizeof b,"D%d %s%s",i,a->settings.channel_name[i],(a->settings.invert_mask&(1<<i))?"!":"");
+        else g_snprintf(b,sizeof b,"D%d%s",i,(a->settings.invert_mask&(1<<i))?"!":"");
+        cairo_text_extents_t ext; cairo_text_extents(cr,b,&ext);
+        plot_text(cr,MAX(4,x-8-ext.width),y+lane*.70,b);
     }
-    rgb(cr,.63,.74,.78);
+    plot_color(a,cr,COLOR_TEXT,FALSE);
     unsigned rate=shown_rate(a);
     double trigger_us;
     waveform_view view=plot_view(a,&trigger_us);
     trigger_us=cursor_reference(a,view,trigger_us);
     double div_unit=view.span_us>=1000000?1000000.0:1000.0;
+    if(a->settings.sample_axis) div_unit=1000000.0/rate;
     double span_ms = view.span_us/div_unit;
-    double start_ms = (view.start_us-trigger_us)/div_unit;
+    double start_ms = (view.start_us-(a->settings.buffer_reference?0:trigger_us))/div_unit;
     for (int i=0;i<=5;i++) {
         double xx=x+w*i/5.0;
         g_snprintf(b,sizeof b,"%.3f",start_ms+span_ms*i/5.0);
         plot_text(cr,xx-(i==5?37:0),height-11,b);
     }
-    plot_text(cr,8,height-11,div_unit==1000000.0?"s rel T":"ms rel T");
+    g_snprintf(b,sizeof b,"%s %s",a->settings.sample_axis?"smp":div_unit==1000000.0?"s":"ms",
+               a->settings.buffer_reference?"buf":"rel T");
+    plot_text(cr,8,height-11,b);
     double div_us = view.span_us/10.0;
-    if (div_us >= 1000000) g_snprintf(b,sizeof b,"%g s/div",div_us/1000000.0);
+    if (a->settings.sample_axis) g_snprintf(b,sizeof b,"%g smp/div",div_us*rate/1e6);
+    else if (div_us >= 1000000) g_snprintf(b,sizeof b,"%g s/div",div_us/1000000.0);
     else if (div_us >= 1000) g_snprintf(b,sizeof b,"%g ms/div",div_us/1000.0);
     else g_snprintf(b,sizeof b,"%g us/div",div_us);
     plot_text(cr,right-125,20,b);
-    gboolean dim=a->drag_line>=5 || a->position_pending || a->threshold_pending ||
-        (a->visible.sequence && ((!a->thread && time_per_div(a)!=a->visible_div) ||
-                                 (a->thread && rate!=sample_rate(a))));
+    gboolean dim=a->drag_line>=5 || (a->thread && a->visible.sequence &&
+        !frame_current(a,&a->visible));
     double tx=cursor_x(geom,(trigger_us-view.start_us)/view.span_us);
-    const double dash[]={3.0,4.0};
-    rgb(cr,.88,.56,.33);
-    cairo_set_line_width(cr,1);
-    cairo_set_dash(cr,dash,2,0);
+    if(a->settings.cursor_lines&16) {
+    plot_pen(a,cr,COLOR_T_TIME,FALSE);
     line(cr,tx,top,tx,geom.end);
     cairo_set_dash(cr,NULL,0,0);
     plot_text(cr,CLAMP(tx+3,x+2,right-85),top+12,(a->position_pending || (a->visible.sequence && (gint)a->visible.position!=g_atomic_int_get(&a->requested_position)))?"T pending":
               a->visible.sequence && a->visible.forced?"T nominal":
               (trigger_us<view.start_us || trigger_us>view.start_us+view.span_us)?"T offscreen":"T");
+    }
     const char *clip_text = gtk_label_get_text(GTK_LABEL(a->clip));
     if (clip_text && *clip_text) {
         rgb(cr,1.0,.42,.35);
@@ -1236,8 +1399,7 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
     cairo_save(cr);
     cairo_rectangle(cr,x,top,w,h);
     cairo_clip(cr);
-    rgb(cr,dim?.50:1.0,dim?.40:.80,dim?.14:.27);
-    cairo_set_line_width(cr,1.5);
+    plot_pen(a,cr,COLOR_ANALOG,dim);
     for (unsigned j=0;a->visible.sequence && show_a && j<MSO19_SAMPLES;j++) {
         double xx=x+w*waveform_x_fraction(j,rate,view);
         double volts=waveform_voltage(a->visible.samples[j].analog_raw,
@@ -1251,59 +1413,66 @@ static void draw_plot(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
     cairo_save(cr);
     cairo_rectangle(cr,x,digital_top,w,lane*8);
     cairo_clip(cr);
-    rgb(cr,dim?.15:.30,dim?.45:.90,dim?.34:.68);
-    cairo_set_line_width(cr,1.4);
+    cairo_set_dash(cr,NULL,0,0);
     for (unsigned bit=0;a->visible.sequence && show_d && bit<8;bit++) {
         double y=digital_top+bit*lane;
         double low=y+lane*.76, high=y+lane*.24;
-        int prev=(a->visible.samples[0].digital>>bit)&1u;
+        plot_pen(a,cr,COLOR_D0+bit,dim);
+        int inv=(a->settings.invert_mask>>bit)&1;
+        int prev=((a->visible.samples[0].digital>>bit)&1u)^inv;
         cairo_move_to(cr,x+w*waveform_x_fraction(0,rate,view),prev?high:low);
         for (unsigned j=1;j<MSO19_SAMPLES;j++) {
             double xx=x+w*waveform_x_fraction(j,rate,view);
-            int current=(a->visible.samples[j].digital>>bit)&1u;
+            int current=((a->visible.samples[j].digital>>bit)&1u)^inv;
             cairo_line_to(cr,xx,prev?high:low);
             if (current!=prev) cairo_line_to(cr,xx,current?high:low);
             prev=current;
         }
         cairo_stroke(cr);
+        plot_color(a,cr,COLOR_TEXT,dim);
+        digital_labels(a,cr,view,rate,bit,x,w,y,lane);
     }
     cairo_restore(cr);
+    cairo_set_dash(cr,NULL,0,0);
     if (!a->visible.sequence) {
-        rgb(cr,.72,.81,.84);
+        plot_color(a,cr,COLOR_TEXT,FALSE);
         plot_text(cr,x+15,show_a?center:top+25,"Waiting for acquisition");
     }
     for (int i=0;i<2;i++) {
         double xx=cursor_x(geom,a->cursor[i]), yy=cursor_y(geom,a->voltage_cursor[i]);
-        rgb(cr,i?.55:.95,i?.70:.55,i?1.0:.85);
-        line(cr,xx,top,xx,geom.end);
-        plot_text(cr,MIN(xx+3,right-9),top+24+14*i,i?"B":"A");
-        if (show_a) {
+        plot_pen(a,cr,i?COLOR_B:COLOR_A,FALSE);
+        if(a->settings.cursor_lines&(1<<i)) {
+            line(cr,xx,top,xx,geom.end);
+            plot_text(cr,MIN(xx+3,right-9),top+24+14*i,i?"B":"A");
+        }
+        if (show_a && (a->settings.cursor_lines&(1<<(i+2)))) {
             line(cr,x,yy,right,yy);
             plot_text(cr,x+3,CLAMP(yy-3,top+12,bottom-4),i?"B":"A");
         }
     }
-    if(show_a) {
+    if(show_a && (a->settings.cursor_lines&32)) {
         double trig_v=gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger));
         double raw_y=waveform_y_fraction(trig_v,zero_center,vdiv);
         double trig_y=cursor_y(geom,raw_y);
-        const double threshold_dash[]={6,3};
-        /* Always visible, even when the active hardware trigger is digital.
+
+        /* Visible when enabled, even when the active hardware trigger is digital.
          * Draw last and use a contrasting grip for overlapping A/B lines. */
-        rgb(cr,1.0,.42,.24);
-        cairo_set_line_width(cr,1.8);
-        cairo_set_dash(cr,threshold_dash,2,0);
+        plot_pen(a,cr,COLOR_T_VOLT,FALSE);
         line(cr,x,trig_y,right,trig_y);
         cairo_set_dash(cr,NULL,0,0);
         cairo_rectangle(cr,right-13,CLAMP(trig_y-4,top+1,bottom-9),12,8);
         cairo_fill(cr);
         g_snprintf(b,sizeof b,"T %+.3f V%s%s",trig_v,
-                   analog_frame(a)?"":" (inactive)",raw_y<0?" ↑":raw_y>1?" ↓":"");
+                   gtk_drop_down_get_selected(GTK_DROP_DOWN(a->trigger_source))==0?"":" (inactive)",raw_y<0?" ↑":raw_y>1?" ↓":"");
         plot_text(cr,MAX(x+16,right-178),CLAMP(trig_y-5,top+12,bottom-4),b);
     }
-    if(!waveform_view_has_data(view) && view.span_us>view.record_us) {
-        rgb(cr,.73,.77,.81);
-        g_snprintf(b,sizeof b,"%.2f s captured / %.2f s shown",view.record_us/1e6,view.span_us/1e6);
-        plot_text(cr,x+4,top+12,b);
+    if(a->visible.sequence && !waveform_timebase_fits(rate,time_per_div(a))) {
+        char captured[24],requested[24],msg[128];
+        format_duration(captured,sizeof captured,view.record_us);
+        format_duration(requested,sizeof requested,time_per_div(a)*10);
+        g_snprintf(msg,sizeof msg,"Full held record: %s / %s requested",captured,requested);
+        plot_color(a,cr,COLOR_TEXT,FALSE);
+        plot_text(cr,x+4,top+12,msg);
     }
 }
 
@@ -1343,6 +1512,44 @@ static void save_clicked(GtkButton *button, gpointer data)
     g_string_free(csv,TRUE);
 }
 
+/* Owner-supplied MSO-19 badge, embedded in the executable as a resource.
+ * The 4x source resolution keeps it crisp on high-DPI displays. */
+static void draw_instrument_logo(GtkDrawingArea *area,cairo_t *cr,
+                                 int width,int height,gpointer data)
+{
+    (void)area;
+    GdkPixbuf *image=data;
+    if(width<=0 || height<=0 || !image) return;
+    const int iw=gdk_pixbuf_get_width(image), ih=gdk_pixbuf_get_height(image);
+    const double k=fmin((double)width/iw,(double)height/ih);
+    cairo_save(cr);
+    cairo_translate(cr,(width-iw*k)/2,(height-ih*k)/2);
+    cairo_scale(cr,k,k);
+    gdk_cairo_set_source_pixbuf(cr,image,0,0);
+    cairo_pattern_set_filter(cairo_get_source(cr),CAIRO_FILTER_BEST);
+    cairo_rectangle(cr,0,0,iw,ih);
+    cairo_fill(cr);
+    cairo_restore(cr);
+}
+
+static GtkWidget *instrument_logo(void)
+{
+    GError *error=NULL;
+    GdkPixbuf *image=gdk_pixbuf_new_from_resource("/org/mso19/gui/logo.png",&error);
+    if(!image) {
+        g_warning("Logo resource: %s",error?error->message:"unknown error");
+        g_clear_error(&error);
+        return gtk_label_new("MSO-19");
+    }
+    GtkWidget *logo=gtk_drawing_area_new();
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(logo),192);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(logo),60);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(logo),draw_instrument_logo,image,g_object_unref);
+    gtk_widget_set_valign(logo,GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(logo,"MSO-19 for Linux — mixed-signal instrument");
+    return logo;
+}
+
 static GtkWidget *small_label(const char *text)
 {
     GtkWidget *l = gtk_label_new(text);
@@ -1350,10 +1557,62 @@ static GtkWidget *small_label(const char *text)
     return l;
 }
 
+/* Style only the instrument sidebar; do not globally restyle GTK widgets
+ * or the user's configurable oscilloscope palette. */
+static void install_control_panel_style(GtkWidget *window)
+{
+    static gboolean installed=FALSE;
+    if(installed) return;
+    static const char css[]=
+        "box.mso-control-section {"
+        " background-color: #303338; border: 2px solid #82909e;"
+        " border-radius: 5px; }"
+        "box.mso-control-section.mso-horizontal { border-color: #658eaa; }"
+        "box.mso-control-section.mso-trigger { border-color: #ad9064; }"
+        "box.mso-control-section.mso-vertical { border-color: #709c83; }"
+        "label.mso-control-heading {"
+        " background-color: #495561; color: #f2f5f8;"
+        " font-size: 1.08em; font-weight: 800;"
+        " padding: 4px 6px; border-radius: 2px 2px 0px 0px; }"
+        ".mso-horizontal label.mso-control-heading { background-color: #2c4f68; }"
+        ".mso-trigger label.mso-control-heading { background-color: #644e31; }"
+        ".mso-vertical label.mso-control-heading { background-color: #305641; }"
+        "label.mso-control-caption { color: #eff3f8; font-weight: 500; opacity: 1; }";
+    GtkCssProvider *provider=gtk_css_provider_new();
+    gtk_css_provider_load_from_data(provider,css,-1);
+    gtk_style_context_add_provider_for_display(gtk_widget_get_display(window),
+        GTK_STYLE_PROVIDER(provider),GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(provider);
+    installed=TRUE;
+}
+
+/* Bold full-width header plus a contrasting outline, with the original controls
+ * reparented into the body. No changes to instrument callbacks or settings. */
+static GtkWidget *control_section(GtkWidget *panel,const char *title,const char *color_class)
+{
+    GtkWidget *section=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+    gtk_widget_add_css_class(section,"mso-control-section");
+    gtk_widget_add_css_class(section,color_class);
+    GtkWidget *heading=gtk_label_new(title);
+    gtk_widget_add_css_class(heading,"mso-control-heading");
+    gtk_label_set_xalign(GTK_LABEL(heading),0);
+    gtk_widget_set_hexpand(heading,TRUE);
+    gtk_box_append(GTK_BOX(section),heading);
+    GtkWidget *content=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
+    gtk_widget_set_margin_start(content,2);
+    gtk_widget_set_margin_end(content,2);
+    gtk_widget_set_margin_top(content,3);
+    gtk_widget_set_margin_bottom(content,3);
+    gtk_box_append(GTK_BOX(section),content);
+    gtk_box_append(GTK_BOX(panel),section);
+    return content;
+}
+
 static gboolean close_requested(GtkWindow *window, gpointer data)
 {
     (void)window;
     App *a=data;
+    if(a->setup_window) gtk_window_destroy(a->setup_window);
     gtk_spin_button_update(GTK_SPIN_BUTTON(a->trigger));
     gtk_spin_button_update(GTK_SPIN_BUTTON(a->vertical));
     if (a->settings_timer) {g_source_remove(a->settings_timer); a->settings_timer=0;}
@@ -1366,6 +1625,29 @@ static gboolean close_requested(GtkWindow *window, gpointer data)
     return FALSE;
 }
 
+static void setup_changed(void *data)
+{
+    App *a=data;
+    refresh_metrics(a);
+    refresh_cursor_readout(a);
+    gtk_widget_queue_draw(a->plot);
+    queue_settings_save(a);
+}
+static void setup_clicked(GtkButton *button,gpointer data)
+{
+    (void)button;
+    App *a=data;
+    if(!a->setup_window) {
+        char device[160]="No instrument selected";
+        guint i=gtk_drop_down_get_selected(GTK_DROP_DOWN(a->device));
+        if(i<a->device_count) g_snprintf(device,sizeof device,"Selected instrument: model %u, rev %u, S/N %06u",
+            a->devices[i].model,a->devices[i].revision,a->devices[i].serial_number);
+        a->setup_window=scope_setup_new(GTK_WINDOW(a->window),&a->settings,device,setup_changed,a);
+        g_object_add_weak_pointer(G_OBJECT(a->setup_window),(gpointer *)&a->setup_window);
+    }
+    gtk_window_present(a->setup_window);
+}
+
 static void activate(GtkApplication *application, gpointer data)
 {
     App *a=data;
@@ -1375,6 +1657,7 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_window_set_title(GTK_WINDOW(a->window),"MSO-19 " MSO19_VERSION " — Mixed Signal Instrument");
     GtkSettings *theme=gtk_settings_get_default();
     if(theme) g_object_set(theme,"gtk-application-prefer-dark-theme",TRUE,NULL);
+    install_control_panel_style(a->window);
     a->restoring=TRUE;
     scope_settings_defaults(&a->settings);
     char *dir=g_build_filename(g_get_user_config_dir(),"mso19",NULL);
@@ -1398,6 +1681,7 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_window_set_child(GTK_WINDOW(a->window),outer);
     GtkWidget *toolbar=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
     gtk_box_append(GTK_BOX(outer),toolbar);
+    gtk_box_append(GTK_BOX(toolbar),instrument_logo());
     const char *initial[]={"No MSO-19 found",NULL};
     a->device=gtk_drop_down_new_from_strings(initial);
     gtk_widget_set_hexpand(a->device,TRUE);
@@ -1503,9 +1787,9 @@ static void activate(GtkApplication *application, gpointer data)
     a->digital_pattern=gtk_entry_new();
     gtk_editable_set_text(GTK_EDITABLE(a->digital_pattern),a->settings.digital_pattern);
     gtk_entry_set_max_length(GTK_ENTRY(a->digital_pattern),8);
-    gtk_widget_set_tooltip_text(a->digital_pattern,"8 bits, D7 left to D0 right; 0 low, 1 high, X don't care. Set before Run.");
+    gtk_widget_set_tooltip_text(a->digital_pattern,"8 bits, D7 left to D0 right; 0 low, 1 high, X don't care. Changes apply while running.");
     gtk_box_append(GTK_BOX(digital_row),a->digital_pattern);
-    gtk_box_append(GTK_BOX(digital_row),small_label("Stop/Run to apply"));
+    
     a->rate_hint=small_label("");
     gtk_widget_set_hexpand(a->rate_hint,TRUE);
     gtk_label_set_xalign(GTK_LABEL(a->rate_hint),1);
@@ -1517,9 +1801,10 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_box_append(GTK_BOX(left),timing);
     const char *times[]={"Full record","10 µs/div","20 µs/div","50 µs/div","100 µs/div","200 µs/div",
                         "500 µs/div","1 ms/div","2 ms/div","5 ms/div","10 ms/div",
-                        "20 ms/div","50 ms/div","100 ms/div","200 ms/div","500 ms/div","1 s/div","2 s/div (partial)",NULL};
+                        "20 ms/div","50 ms/div","100 ms/div","200 ms/div","500 ms/div","1 s/div",NULL};
     a->timebase=gtk_drop_down_new_from_strings(times);
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->timebase),(guint)a->settings.timebase);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->timebase),(guint)MIN(a->settings.timebase,16));
+    gtk_widget_set_tooltip_text(a->timebase,"Standard time/div automatically selects a sample rate that fills the screen. Full record retains the selected rate. Up to 1 s/div.");
     gtk_box_append(GTK_BOX(timing),trigger_source_label);
     gtk_box_append(GTK_BOX(timing),a->trigger_source);
     gtk_box_append(GTK_BOX(timing),small_label("Time"));
@@ -1529,6 +1814,12 @@ static void activate(GtkApplication *application, gpointer data)
                         "5 kS/s (est.)","2.5 kS/s (est.)","1 kS/s (est.)","500 S/s (est.)","250 S/s (est.)","100 S/s (est.)",NULL};
     a->rate=gtk_drop_down_new_from_strings(rates);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(a->rate),(guint)a->settings.rate);
+    /* Repair incompatible saved pairs from earlier releases. Prefer the
+     * user's standard timebase when restoring, instead of silently zooming. */
+    if(gtk_drop_down_get_selected(GTK_DROP_DOWN(a->rate))!=0 &&
+            !waveform_timebase_fits(sample_rate(a),time_per_div(a)))
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(a->rate),0);
+    gtk_widget_set_tooltip_text(a->rate,"Auto fills the requested timebase. A manual rate too fast for it selects Full record.");
     gtk_box_append(GTK_BOX(timing),small_label("Sample rate"));
     gtk_box_append(GTK_BOX(timing),a->rate);
     gtk_box_append(GTK_BOX(timing),small_label("Position"));
@@ -1604,7 +1895,7 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_label_set_ellipsize(GTK_LABEL(a->cursor_readout),PANGO_ELLIPSIZE_NONE);
     gtk_label_set_wrap(GTK_LABEL(a->cursor_readout),FALSE);
     gtk_label_set_selectable(GTK_LABEL(a->cursor_readout),TRUE);
-    gtk_widget_set_tooltip_text(a->cursor_readout,"Times relative to T, horizontal cursor voltages, and A minus B");
+    gtk_widget_set_tooltip_text(a->cursor_readout,"Cursor positions, horizontal cursor voltages, and A minus B; reference and units in Setup");
     gtk_box_append(GTK_BOX(readout_box),a->cursor_readout);
     gtk_box_append(GTK_BOX(view_area),a->plot);
     a->status=gtk_label_new("Scanning...");
@@ -1648,6 +1939,12 @@ static void activate(GtkApplication *application, gpointer data)
         g_signal_connect(b,"toggled",G_CALLBACK(view_toggled),a);
         gtk_box_append(GTK_BOX(toolbar),b);
     }
+    GtkWidget *setup=gtk_button_new_with_label("Setup");
+    gtk_box_append(GTK_BOX(toolbar),setup);
+    /* Keep the existing controls at their usual height beside the larger badge. */
+    for(GtkWidget *w=gtk_widget_get_first_child(toolbar);w;w=gtk_widget_get_next_sibling(w))
+        gtk_widget_set_valign(w,GTK_ALIGN_CENTER);
+    g_signal_connect(setup,"clicked",G_CALLBACK(setup_clicked),a);
     GtkEventController *keys=gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys,GTK_PHASE_CAPTURE);
     g_signal_connect(keys,"key-pressed",G_CALLBACK(key_pressed),a);
@@ -1659,9 +1956,8 @@ static void activate(GtkApplication *application, gpointer data)
     g_signal_connect(a->device,"notify::selected",G_CALLBACK(device_or_probe_changed),a);
     g_signal_connect(a->probe,"notify::selected",G_CALLBACK(device_or_probe_changed),a);
     g_signal_connect(a->scale,"notify::selected",G_CALLBACK(display_changed),a);
-    g_signal_connect(a->rate,"notify::selected",G_CALLBACK(display_changed),a);
-    g_signal_connect(a->timebase,"notify::selected",G_CALLBACK(timebase_selected),a);
-    g_signal_connect(a->timebase,"notify::selected",G_CALLBACK(display_changed),a);
+    g_signal_connect(a->rate,"notify::selected",G_CALLBACK(horizontal_changed),a);
+    g_signal_connect(a->timebase,"notify::selected",G_CALLBACK(horizontal_changed),a);
     g_signal_connect(a->position,"value-changed",G_CALLBACK(position_changed),a);
     g_signal_connect(a->trigger,"value-changed",G_CALLBACK(trigger_changed),a);
     g_signal_connect(a->edge,"notify::selected",G_CALLBACK(edge_changed),a);
@@ -1674,7 +1970,8 @@ static void activate(GtkApplication *application, gpointer data)
     /* Group the left panel like the original: run, horizontal, trigger, vertical. */
     {
         g_object_ref(zero);
-        GtkWidget *panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+        GtkWidget *panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,9);
+        GtkWidget *group=control_section(panel,"RUN / CURSORS","mso-acquisition");
         GtkWidget *go=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
         gtk_box_set_homogeneous(GTK_BOX(go),TRUE);
         GtkWidget *buttons[]={a->run,a->stop};
@@ -1684,7 +1981,7 @@ static void activate(GtkApplication *application, gpointer data)
             gtk_box_append(GTK_BOX(go),buttons[i]);
             g_object_unref(buttons[i]);
         }
-        gtk_box_append(GTK_BOX(panel),go);
+        gtk_box_append(GTK_BOX(group),go);
         GtkWidget *arrows=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
         GtkWidget *arrow_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,2);
         gtk_box_append(GTK_BOX(arrows),arrow_row);
@@ -1711,40 +2008,38 @@ static void activate(GtkApplication *application, gpointer data)
             gtk_widget_set_hexpand(b,TRUE);
             gtk_box_append(GTK_BOX(arrow_row),b);
         }
-        gtk_box_append(GTK_BOX(panel),arrows);
-        struct { const char *title, *caption; GtkWidget *w; } items[]={
-            {NULL,NULL,a->mode},
-            {"Horizontal","Time/div",a->timebase},
-            {NULL,"Sample rate",a->rate},
-            {NULL,NULL,a->rate_hint},
-            {NULL,"Position",a->position},
-            {"Trigger",NULL,a->trigger_source},
-            {NULL,NULL,a->edge},
-            {NULL,"Level (V)",a->trigger},
-            {NULL,NULL,a->position_before},
-            {NULL,NULL,a->stabilize},
-            {NULL,"Digital D7..D0",a->digital_pattern},
-            {"Vertical","V/div",a->scale},
-            {NULL,"View center (V)",a->vertical},
-            {NULL,NULL,zero},
-            {NULL,"Probe",a->probe},
-            {NULL,NULL,a->coupling},
-            {NULL,NULL,a->range_hint},
+        gtk_box_append(GTK_BOX(group),arrows);
+        struct { const char *title,*color_class,*caption; GtkWidget *w; } items[]={
+            {NULL,NULL,NULL,a->mode},
+            {"HORIZONTAL","mso-horizontal","Time/div",a->timebase},
+            {NULL,NULL,"Sample rate",a->rate},
+            {NULL,NULL,NULL,a->rate_hint},
+            {NULL,NULL,"Position",a->position},
+            {"TRIGGER","mso-trigger",NULL,a->trigger_source},
+            {NULL,NULL,NULL,a->edge},
+            {NULL,NULL,"Level (V)",a->trigger},
+            {NULL,NULL,NULL,a->position_before},
+            {NULL,NULL,NULL,a->stabilize},
+            {NULL,NULL,"Digital D7..D0",a->digital_pattern},
+            {"VERTICAL","mso-vertical","V/div",a->scale},
+            {NULL,NULL,"View center (V)",a->vertical},
+            {NULL,NULL,NULL,zero},
+            {NULL,NULL,"Probe",a->probe},
+            {NULL,NULL,NULL,a->coupling},
+            {NULL,NULL,NULL,a->range_hint},
         };
-        GtkWidget *group=NULL;
         for (guint i=0;i<G_N_ELEMENTS(items);i++) {
-            if (items[i].title) {
-                GtkWidget *frame=gtk_frame_new(items[i].title);
-                group=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
-                gtk_frame_set_child(GTK_FRAME(frame),group);
-                gtk_box_append(GTK_BOX(panel),frame);
-            }
+            if (items[i].title)
+                group=control_section(panel,items[i].title,items[i].color_class);
             GtkWidget *w=items[i].w, *old=gtk_widget_get_parent(w);
             g_object_ref(w);
             gtk_box_remove(GTK_BOX(old),w);
-            if (items[i].caption)
-                gtk_box_append(GTK_BOX(group?group:panel),small_label(items[i].caption));
-            gtk_box_append(GTK_BOX(group?group:panel),w);
+            if (items[i].caption) {
+                GtkWidget *caption=gtk_label_new(items[i].caption);
+                gtk_widget_add_css_class(caption,"mso-control-caption");
+                gtk_box_append(GTK_BOX(group),caption);
+            }
+            gtk_box_append(GTK_BOX(group),w);
             g_object_unref(w);
         }
         g_object_unref(zero);
@@ -1763,7 +2058,9 @@ static void activate(GtkApplication *application, gpointer data)
             gtk_box_append(GTK_BOX(row),pair[i]);
             g_object_unref(pair[i]);
         }
-        gtk_widget_set_visible(a->rate_hint,FALSE); /* The plot already shows it. */
+        gtk_widget_remove_css_class(a->range_hint,"dim-label");
+        gtk_widget_add_css_class(a->range_hint,"mso-control-caption");
+        gtk_widget_set_visible(a->rate_hint,FALSE); /* Actual div is labelled on plot. */
     }
     rescan(NULL,a);
     /* Apply physical voltage values only after probe and instrument calibration
@@ -1773,7 +2070,10 @@ static void activate(GtkApplication *application, gpointer data)
     refresh_voltage_controls(a);
     refresh_time_controls(a);
     g_atomic_int_set(&a->requested_mode,a->settings.trigger_mode);
+    request_trigger(a);
     a->restoring=FALSE;
+    refresh_metrics(a);
+    refresh_cursor_readout(a);
     a->tick=g_timeout_add(33,update_ui,a);
     gtk_window_present(GTK_WINDOW(a->window));
 }

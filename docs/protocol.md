@@ -13,7 +13,7 @@ https://github.com/tkrmnz/mso19fcgi
 The implementation is written independently from protocol descriptions; no
 third-party driver source has been included.
 
-## Current implementation (v0.3.7)
+## Current implementation (v0.3.10)
 
 The tested MSO-19.2 identifies as USB 3195:f190, model 6/revision 0, serial 000799. On Debian 12 the cp210x driver exposes it as a serial device. The library configures 460800 baud, 8N1, software flow control disabled.
 
@@ -37,7 +37,7 @@ The tested MSO-19.2 identifies as USB 3195:f190, model 6/revision 0, serial 0007
 | 14 | Acquisition control, reset, DAC load and arm/force operations |
 | 15 | Bank selection; bit 5 enables experimental slow mode in bank 0 |
 
-Live clock, analog trigger and raw position writes are serialized between records and check idle before and after each change. The digital trigger uses registers 5/6 and the trigger word; 1 bits in the ignore mask indicate don't-care inputs. The driver does not program output modes or persistent calibration.
+Live clock, analog trigger and raw position writes are serialized between records and check idle before and after each change. The v0.3.9 candidate allows live source, pattern and edge changes after the acquisition FSM is idle. Cooperative cancellation issues the existing reset/enable sequence, verifies an idle status before allowing reuse, and returns ECANCELED; any other error invalidates the configuration. The digital trigger uses registers 5/6 and the trigger word; 1 bits in the ignore mask indicate don't-care inputs. The driver does not program output modes or persistent calibration.
 
 ### Current clock table
 

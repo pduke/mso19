@@ -20,9 +20,14 @@ ifeq ($(GTK_AVAILABLE),yes)
 all: mso19
 endif
 gui: mso19
-mso19: gui/main.c gui/waveform.c gui/waveform.h gui/settings.c gui/settings.h libmso19.a
+# GLib's resource compiler is included with the GTK4 development dependencies.
+gui/resources.c: gui/resources.gresource.xml gui/logo.png
+	glib-compile-resources --sourcedir=gui --c-name=mso19_gui --generate-source --target=$@ $<
+gui/resources.o: gui/resources.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-overlength-strings $(GTK_CFLAGS) -c -o $@ $<
+mso19: gui/main.c gui/waveform.c gui/waveform.h gui/settings.c gui/settings.h gui/setup.c gui/setup.h gui/resources.o libmso19.a
 	@pkg-config --exists gtk4 || (echo "GTK4 headers required: sudo apt install libgtk-4-dev" >&2; exit 1)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(GTK_CFLAGS) $(LDFLAGS) -o $@ gui/main.c gui/waveform.c gui/settings.c libmso19.a $(GTK_LIBS) $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(GTK_CFLAGS) $(LDFLAGS) -o $@ gui/main.c gui/waveform.c gui/settings.c gui/setup.c gui/resources.o libmso19.a $(GTK_LIBS) -lm $(LDLIBS)
 tests/waveform: tests/waveform.c gui/waveform.c gui/waveform.h lib/mso19.h
 	$(CC) $(CPPFLAGS) -Igui $(CFLAGS) $(LDFLAGS) -o $@ tests/waveform.c gui/waveform.c -lm
 libmso19.a: lib/mso19.o
@@ -47,4 +52,4 @@ test: all tests/unit tests/transport tests/stats tests/waveform tests/settings
 	./tests/settings
 	python3 tests/pty_test.py
 clean:
-	rm -f lib/*.o cli/*.o mso19ctl mso19 libmso19.a tests/unit tests/transport tests/stats tests/waveform tests/settings
+	rm -f lib/*.o cli/*.o mso19ctl mso19 libmso19.a gui/resources.c gui/resources.o tests/unit tests/transport tests/stats tests/waveform tests/settings
