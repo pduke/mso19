@@ -1,6 +1,8 @@
-# MSO-19 validation checklist
+# MSO-19.2 validation checklist
 
 Baseline: v0.3.7 bench-checked; v0.3.12 muted sidebar observed by owner; v0.3.14 badge observed by owner; v0.3.15 desktop launcher approved; v0.3.16 Autosetup observed; v0.3.17 centering confirmed by owner; v0.3.18 sliders confirmed by owner; Debian 12, model 6/revision 0. Distinguish host simulations, observed physical behavior, and independently measured quantities. Do not mark an entire feature verified merely because a screen displays a plausible result.
+
+All physical bench observations in this document refer to the owner's MSO-19.2 (model 6/revision 0, USB ID `3195:f190`). The original MSO-19, MSO-19.3 and additional hardware revisions remain unverified.
 
 ## Host checks
 

@@ -1,8 +1,10 @@
-# MSO-19 development roadmap
+# MSO-19 Linux development roadmap (MSO-19.2)
 
 Baseline: v0.3.7 physically observed; v0.3.8 Setup observed by owner; v0.3.10 full-width trace observed by owner; v0.3.11 sidebar reviewed; v0.3.12 muted-sidebar appearance approved by owner; v0.3.14 owner-approved instrument badge; v0.3.15 desktop launcher approved; v0.3.16 Autosetup observed; v0.3.17 MSO centering correction confirmed by owner; v0.3.18 vertical sliders confirmed by owner; v0.3.21 Single capture and basic SPI mode 0 decode with/without active-low chip select confirmed at the bench; v0.3.22 complete I²C read observed; v0.3.23 revised I²C decoder confirmed working by owner. The immediate goal is a dependable oscilloscope and logic analyzer, with documented hardware limits rather than guessed register programming.
 
 ## Current baseline
+
+Supported hardware scope: MSO-19.2, tested model 6/revision 0. Original MSO-19 and MSO-19.3 are outside the supported scope unless independently validated. No additional hardware is required for the current milestone.
 
 - Native USB serial library and CLI; calibrated analog and synchronized eight-bit logic acquisition.
 - MSO, Scope and Digital views; Auto/Normal/Single; analog edge and digital pattern triggers.

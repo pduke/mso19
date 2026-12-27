@@ -1,8 +1,12 @@
-# MSO-19 for Linux
+# MSO-19.2 for Linux
 
-A standalone native Linux application for the Link Instruments MSO-19 mixed-signal oscilloscope and logic analyzer. Written in C with a GTK4 desktop interface, a native instrument library and a diagnostic command-line tool. No Windows, Wine, Sigrok or JAC runtime is required.
+A standalone native Linux application for the Link Instruments MSO-19.2 mixed-signal oscilloscope and logic analyzer. Written in C with a GTK4 desktop interface, a native instrument library and a diagnostic command-line tool. No Windows, Wine, Sigrok or JAC runtime is required.
 
 **Current version: 0.3.23 (SPI and I²C bench-tested development checkpoint).**
+
+## Supported hardware
+
+This project targets the **MSO-19.2**. Physical testing has been performed on model 6, revision 0, USB ID `3195:f190`. The original MSO-19, MSO-19.3 and other hardware revisions have not been tested and are not claimed as supported. The repository and application retain the existing MSO-19 Linux Edition name.
 
 The developer's MSO-19.2 (USB ID `3195:f190`, model 6, revision 0) has been used for physical testing on Debian 12. The v0.3.7 GUI has been built and used at the bench. The v0.3.8 Setup dialog was observed running by the owner; v0.3.9 was observed running; v0.3.10 was observed with a full-width trace on the owner’s instrument; v0.3.11 improved sidebar readability; v0.3.12 muted-sidebar appearance was observed and approved by the owner; v0.3.14 was observed with the owner-approved MSO-19 Linux Edition badge; v0.3.15 desktop launcher was approved by the owner; v0.3.16 Autosetup was observed at the bench; v0.3.17 corrected analog display centering (confirmed by owner); v0.3.18 adds three native vertical sliders, which the owner confirmed working. In v0.3.21, Single captures and SPI mode 0 decoding were demonstrated on the owner’s instrument: MOSI and MISO both 0x76 with eight clock pulses; D3 active-low CS framing was confirmed by the owner. In v0.3.22 the owner captured a complete I²C mode register read at 7-bit address 0x68: write register 0x00, repeated START, read 16 bytes, final NACK and STOP; timing warnings were conservative. The owner confirmed the improved I²C decoder in v0.3.23 working at the bench. Other protocol configurations, hardware revisions, and slower clock settings still require bench verification.
 
@@ -91,4 +95,4 @@ Tests cover the core library, waveform calculations, settings and serial protoco
 
 ## License and attribution
 
-Released under the [MIT License](LICENSE). Copyright (c) 2026 Paul Duke. The program is independently implemented from instrument protocol documentation and bench research; see the [protocol reference](docs/protocol.md) for technical sources. Link Instruments and MSO-19 identify the supported hardware; this is an independent Linux project, not an official vendor application.
+Released under the [MIT License](LICENSE). Copyright (c) 2026 Paul Duke. The program is independently implemented from instrument protocol documentation and bench research; see the [protocol reference](docs/protocol.md) for technical sources. Link Instruments and MSO-19.2 identify the supported hardware; this is an independent Linux project, not an official vendor application.

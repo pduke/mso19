@@ -1,4 +1,6 @@
-# MSO-19 protocol reference
+# MSO-19.2 protocol reference
+
+This reference describes the implementation for the tested MSO-19.2 (model 6/revision 0, USB ID `3195:f190`). Historical sources may refer to other MSO-19 models. Their inclusion does not establish compatibility with the original MSO-19 or MSO-19.3.
 
 Reference for packet/register descriptions:
 https://www.sigrok.org/wiki/Link_Instruments_MSO-19

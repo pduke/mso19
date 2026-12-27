@@ -9,6 +9,7 @@ Historical versions are development milestones; entries do not imply all introdu
 - Separately display measured minimum observed clock-period samples, half-cycle samples, rising-edge coincidences, short half-cycles and falling-edge advisories. Label fewer than ten samples per observed cycle as low margin; clean rows do not prove the absence of aliasing or missed transitions.
 - Add a synthetic 19-byte combined read matching the observed transaction structure and five samples per clock cycle, with falling-edge setup transitions, and an isolated rising-edge ambiguity regression. Decoder, sanitizer and full host regression tests passed. No acquisition, SPI or hardware-register changes.
 - Owner built and tested v0.3.23 and confirmed the revised I²C window works, approving the serial-decoder checkpoint. Exact post-fix timing counters and extended configuration coverage are still to be recorded.
+- Documentation clarifies supported hardware as MSO-19.2 (tested model 6/revision 0). Original MSO-19 and MSO-19.3 are not claimed as supported. Repository, executable and application branding remain unchanged.
 
 ## 0.3.22 — I²C decoder test candidate
 

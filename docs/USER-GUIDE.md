@@ -1,8 +1,10 @@
-# MSO-19 for Linux — User guide
+# MSO-19.2 for Linux — User guide
 
 Applies to v0.3.23, the bench-tested SPI and I²C development checkpoint. New live hardware transitions and Autosetup await complete bench validation. See the [roadmap](ROADMAP.md) for remaining work.
 
 ## 1. Getting started
+
+The supported model is the Link Instruments MSO-19.2, tested on model 6/revision 0 (USB ID `3195:f190`). The original MSO-19 and MSO-19.3 are unverified and outside the supported hardware scope. The application retains the MSO-19 Linux Edition branding.
 
 Build using the instructions in [README](../README.md). Connect the instrument via USB, close any other MSO client and launch:
 
@@ -12,7 +14,7 @@ Build using the instructions in [README](../README.md). Connect the instrument v
 
 Alternatively, run `make desktop` once from the project root to install the MSO-19 Linux Edition desktop and application-menu launcher (no sudo). Rebuilding the GUI updates the executable that launcher opens.
 
-The device selector shows detected MSO-19 instruments. **Scan** refreshes the list. Choose the correct instrument and connect a known low-voltage test signal using the appropriate physical probe and circuit ground. Consult the instrument's own input specifications; the displayed scale is a measurement range, not an electrical protection rating. Do not connect unknown or hazardous voltages.
+The device selector shows detected instruments matching the supported USB identification. Detection alone does not establish compatibility with untested hardware. **Scan** refreshes the list. Choose the correct instrument and connect a known low-voltage test signal using the appropriate physical probe and circuit ground. Consult the instrument's own input specifications; the displayed scale is a measurement range, not an electrical protection rating. Do not connect unknown or hazardous voltages.
 
 Select the software probe factor to match the actual probe (1× or 10×). Changing a software factor does not provide physical attenuation. Set a useful V/div and view center, begin with **Auto** sample rate and trigger mode, and press **Run**. Choose **Stop** to hold the displayed record.
 
