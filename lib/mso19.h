@@ -14,7 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MSO19_VERSION "0.3.18"
+#define MSO19_VERSION "0.3.21"
 #define MSO19_SAMPLES 1024u
 /* Bench-checked on model 6/rev 0. Other supported rates are provisional. */
 #define MSO19_DEFAULT_RATE 500000u
@@ -68,6 +68,7 @@ typedef struct {
     const char *stage;
     uint8_t initial_status, reset_status, last_status;
     unsigned initial_valid, reset_valid, polls, forced;
+    unsigned discarded_ready; /* old ready buffers discarded before configuration */
 } mso19_capture_report;
 int mso19_capture_1mhz(mso19_device *device, unsigned dac_offset,
                        mso19_sample samples[MSO19_SAMPLES],
@@ -111,4 +112,9 @@ int mso19_auto_set_digital_trigger(mso19_device *device, uint8_t pattern,
  * Any other acquisition error invalidates the configuration. */
 int mso19_auto_capture(mso19_device *device, mso19_sample samples[MSO19_SAMPLES],
                        mso19_capture_report *report);
+/* Wait indefinitely for a hardware trigger, without forcing. Once triggered,
+ * acquisition fill is bounded; cancellation and I/O errors remain active. */
+int mso19_triggered_capture(mso19_device *device,
+                           mso19_sample samples[MSO19_SAMPLES],
+                           mso19_capture_report *report);
 #endif

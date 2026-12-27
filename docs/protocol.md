@@ -178,3 +178,41 @@ Expanded raw trigger position range 3–1020 preserves a small pipeline margin.
 The vendor ConfigureTriggerPosition adds 3 to normal-rate positions; the
 driver retains the existing raw-position convention and does not try to
 apply a second undocumented offset. All writes still use the idle checks.
+
+
+## 0.3.20 Normal/Single wait and reset diagnostics
+
+Normal/Single call the prepared triggered-capture API. This uses the existing
+arm sequence and status/buffer requests, without a force pulse. States 3/4
+are treated as waiting for the hardware trigger, 5 as triggered and filling,
+and 6 as ready (with ADC-enabled bit required). Each serial transaction
+retains its deadline; the post-trigger fill deadline is measured from the
+first observed state 5. A slow clock retains the existing extra buffer-fill
+allowance. A cooperative Stop or reconfiguration still requires verified idle
+after the existing cancellation sequence. Auto and legacy forced capture use
+their original policies.
+
+After startup reset (existing register sequence), recognizable non-idle
+states 3–6 may be polled for a nominal 500 ms settling interval, subject
+to the per-request timeout. No configuration or arm writes proceed until
+a valid idle state is observed. Malformed/unknown states and persistent
+non-idle status remain fatal. The last actual reset reply is retained for
+diagnostics. This is a conservative recovery candidate, not proof of
+the cause of the owner's intermittent reset failure.
+
+
+## 0.3.21 pending-ready recovery
+
+Owner observed repeatable post-reset status 0x36 (data ready, ADC enabled).
+The ADC reset sequence need not acknowledge or clear a completed acquisition.
+Before further configuration, a valid ready state (low five bits 0x16) at
+initial status or after ADC reset permits exactly one complete buffer request.
+Validate all 3072 bytes with the existing decoder and discard the old samples.
+If the subsequent status is idle, proceed. If it still indicates ready, issue
+the same FSM reset and ADC enable writes as cooperative cancellation
+(R14=0x91, then 0x90, with existing AC/DC handling). Require verified idle
+after bounded settling; do not repeatedly read stale buffers or reconfigure
+an uncertain controller. Other initial busy states are still rejected.
+Malformed replies, transport errors and persistent non-idle are errors.
+This uses only existing verified protocol operations; the recovery sequence
+has host simulation coverage. Owner subsequently demonstrated repeated successful Single captures in v0.3.21; recovery specifically without a power-cycle has not been explicitly confirmed. See TESTING.md for the observed SPI result.

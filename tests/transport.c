@@ -14,13 +14,32 @@
 #include <stdlib.h>
 #include <string.h>
 static int cancel_now(void *unused) { (void)unused; return 1; }
+static int cancel_after_polls(void *data) { return ++*(unsigned *)data>120; }
 int main(int argc, char **argv)
 {
     if ((argc != 3 && argc != 4) || ((!strcmp(argv[2],"rate") || !strcmp(argv[2],"switch")) && argc != 4)) return 2;
     mso19_device d = {.fd = -1};
     if (mso19_open(&d, argv[1], 500) < 0) { perror("open"); return 2; }
     int rc = 0;
-    if (!strcmp(argv[2],"live-reconfigure") || !strcmp(argv[2],"cancel-busy")) {
+    if (!strncmp(argv[2],"triggered",9)) {
+        mso19_capture_report r;
+        mso19_sample samples[MSO19_SAMPLES];
+        unsigned checks=0;
+        rc=mso19_prepare_auto(&d,344,&r);
+        if (rc) goto done;
+        if (!strcmp(argv[2],"triggered-cancel")) {
+            d.cancel_capture=cancel_after_polls; d.cancel_data=&checks;
+        }
+        rc=mso19_triggered_capture(&d,samples,&r);
+        if (r.forced) return 3;
+        if (!rc) {
+            for (unsigned j=0;j<MSO19_SAMPLES;j++)
+                if (samples[j].analog_raw!=j || samples[j].digital!=(j&255)) return 3;
+            puts("triggered capture OK");
+        } else if (!strcmp(argv[2],"triggered-cancel") &&
+                   (errno!=ECANCELED || !d.auto_configured)) return 3;
+        else if (strcmp(argv[2],"triggered-cancel") && d.auto_configured) return 3;
+    } else if (!strcmp(argv[2],"live-reconfigure") || !strcmp(argv[2],"cancel-busy")) {
         mso19_capture_report r;
         mso19_sample samples[MSO19_SAMPLES];
         rc=mso19_prepare_auto_rate(&d,344,512,0,100,&r);

@@ -18,6 +18,7 @@
 #include "settings.h"
 #include "setup.h"
 #include "autosetup.h"
+#include "spi_window.h"
 
 #define MAX_DEVICES 16u
 #define DIGITAL_SOURCE 0x10000u
@@ -36,7 +37,7 @@ typedef struct {
 
 typedef struct {
     GtkApplication *application;
-    GtkWindow *setup_window;
+    GtkWindow *setup_window, *spi_window;
     GtkWidget *window, *device, *probe, *scale, *run, *stop, *scan, *save;
     GtkWidget *coupling, *cursor_readout, *cursor_pick;
     GtkWidget *autosetup, *zero, *view_buttons[3];
@@ -403,18 +404,29 @@ static gpointer acquisition_worker(gpointer data)
     if (mso19_prepare_auto_rate(&d, a->active.dac_offset, trigger & 1023u, (trigger >> 10) & 1u, rate, &report) < 0) {
         g_snprintf(message, sizeof message, "%s: %s",
                    report.stage ? report.stage : "Setup", g_strerror(errno));
+        if (report.reset_valid && report.stage && !strcmp(report.stage,"post-reset status"))
+            g_snprintf(message,sizeof message,"Post-reset status 0x%02X: %s — power-cycle before retry",
+                       (unsigned)report.reset_status,g_strerror(errno));
         if (report.initial_valid) g_printerr("Initial status: 0x%02X\n",(unsigned)report.initial_status);
         if (report.reset_valid) g_printerr("Post-reset status: 0x%02X\n",(unsigned)report.reset_status);
+        if (report.polls) g_printerr("Last controller status: 0x%02X\n",(unsigned)report.last_status);
+        if (report.polls && report.stage && strstr(report.stage,"verify idle"))
+            g_snprintf(message,sizeof message,"%s (0x%02X): %s — power-cycle before retry",
+                       report.stage,(unsigned)report.last_status,g_strerror(errno));
         mso19_close(&d);
         g_printerr("%s\n",message);
         worker_state(a, FALSE, message);
         return NULL;
     }
+    if (report.discarded_ready)
+        g_printerr("Acquisition: discarded %u pending ready record(s) and verified idle\n",
+                   report.discarded_ready);
     g_printerr("Acquisition: configuration complete\n");
     worker_state(a, TRUE, "Acquiring");
     gint64 start = g_get_monotonic_time();
     guint64 count = 0;
     unsigned rejected = 0;
+    gboolean single_complete=FALSE;
     while (!g_atomic_int_get(&a->stop_requested)) {
         req=capture_request(a);
         unsigned requested=req.rate;
@@ -479,7 +491,11 @@ static gpointer acquisition_worker(gpointer data)
         f.digital_config=digital;
         f.ac=d.ac_coupling;
         f.mode=req.mode;
-        if (mso19_auto_capture(&d, f.samples, &report) < 0) {
+        if (req.mode) worker_state(a,TRUE,"Waiting for trigger / capture");
+        int capture_rc=req.mode?
+            mso19_triggered_capture(&d,f.samples,&report):
+            mso19_auto_capture(&d,f.samples,&report);
+        if (capture_rc < 0) {
             if (errno==ECANCELED) {
                 if(g_atomic_int_get(&a->stop_requested)) break;
                 worker_state(a,TRUE,"Changing acquisition settings");
@@ -517,7 +533,7 @@ static gpointer acquisition_worker(gpointer data)
             ++rejected < 10)
             continue;
         rejected = 0;
-        if (mode && f.forced) { /* Normal/Single: show only real triggers. */
+        if (mode && f.forced) { /* Defensive: triggered API must never force. */
             worker_state(a, TRUE, "Waiting for trigger");
             continue;
         }
@@ -526,11 +542,14 @@ static gpointer acquisition_worker(gpointer data)
         g_mutex_lock(&a->mutex);
         a->shared = f;
         g_mutex_unlock(&a->mutex);
-        if (mode == 2 && request_equal(req,capture_request(a))) break;
+        if (mode == 2 && request_equal(req,capture_request(a))) {
+            single_complete=TRUE;
+            break;
+        }
         worker_state(a, TRUE, "Acquiring");
     }
     mso19_close(&d);
-    worker_state(a, FALSE, "Stopped");
+    worker_state(a, FALSE, single_complete?"Single capture complete":"Stopped");
     g_printerr("Acquisition: stopped after %" G_GUINT64_FORMAT " frames\n", count);
     return NULL;
 }
@@ -703,6 +722,7 @@ static void run_clicked(GtkButton *button, gpointer data)
         a->visible_vbit = info.vbit_raw;
         a->visible_probe = probe_factor(a);
         memset(&a->visible, 0, sizeof a->visible);
+        scope_spi_record(a->spi_window,NULL,0,0);
         a->visible_div=time_per_div(a);
         a->visible_pan=gtk_range_get_value(GTK_RANGE(a->position));
         a->visible_stabilize=stabilize_enabled(a);
@@ -813,6 +833,7 @@ static gboolean update_ui(gpointer data)
         }
         a->visible = f;
         a->visible_rate = f.sample_rate;
+        scope_spi_record(a->spi_window,f.samples,f.sample_rate,f.sequence);
         if (rate_changed) {
             refresh_time_controls(a);
             refresh_voltage_controls(a);
@@ -1357,6 +1378,7 @@ static void autosetup_finish(App *a,const Frame *verified,const char *reason,gbo
         a->visible=*verified;
         a->visible.survey_token=0;
         a->visible_rate=verified->sample_rate;
+        scope_spi_record(a->spi_window,verified->samples,verified->sample_rate,verified->sequence);
         a->visible_vbit=a->active.vbit_raw;
         a->visible_probe=a->auto_probe;
         a->restoring=TRUE;
@@ -1970,6 +1992,7 @@ static gboolean close_requested(GtkWindow *window, gpointer data)
     (void)window;
     App *a=data;
     if(a->setup_window) gtk_window_destroy(a->setup_window);
+    if(a->spi_window) gtk_window_destroy(a->spi_window);
     gtk_spin_button_update(GTK_SPIN_BUTTON(a->trigger));
     gtk_spin_button_update(GTK_SPIN_BUTTON(a->vertical));
     if (a->settings_timer) {g_source_remove(a->settings_timer); a->settings_timer=0;}
@@ -2005,6 +2028,22 @@ static void setup_clicked(GtkButton *button,gpointer data)
         g_object_add_weak_pointer(G_OBJECT(a->setup_window),(gpointer *)&a->setup_window);
     }
     gtk_window_present(a->setup_window);
+}
+
+static void spi_changed(void *data)
+{
+    queue_settings_save(data);
+}
+static void spi_clicked(GtkButton *button,gpointer data)
+{
+    (void)button;
+    App *a=data;
+    if(!a->spi_window) {
+        a->spi_window=scope_spi_new(GTK_WINDOW(a->window),&a->settings,spi_changed,a);
+        g_object_add_weak_pointer(G_OBJECT(a->spi_window),(gpointer *)&a->spi_window);
+        scope_spi_record(a->spi_window,a->visible.samples,a->visible_rate,a->visible.sequence);
+    }
+    gtk_window_present(a->spi_window);
 }
 
 static void activate(GtkApplication *application, gpointer data)
@@ -2123,7 +2162,7 @@ static void activate(GtkApplication *application, gpointer data)
     const char *modes[]={"Auto","Normal","Single",NULL};
     a->mode=gtk_drop_down_new_from_strings(modes);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(a->mode),(guint)a->settings.trigger_mode);
-    gtk_widget_set_tooltip_text(a->mode,"Trigger mode. Normal and Single hide auto-forced captures");
+    gtk_widget_set_tooltip_text(a->mode,"Trigger mode. Normal and Single wait for a hardware trigger without forcing");
     gtk_box_append(GTK_BOX(trigger_row),a->mode);
     g_signal_connect(a->mode,"notify::selected",G_CALLBACK(mode_changed),a);
     const char *positions[]={"Pre 20%","Pre 50%","Pre 80%","Custom T",NULL};
@@ -2303,6 +2342,10 @@ static void activate(GtkApplication *application, gpointer data)
     }
     GtkWidget *setup=gtk_button_new_with_label("Setup");
     gtk_box_append(GTK_BOX(toolbar),setup);
+    GtkWidget *spi=gtk_button_new_with_label("SPI");
+    gtk_widget_set_tooltip_text(spi,"Decode SPI from the captured digital samples");
+    gtk_box_append(GTK_BOX(toolbar),spi);
+    g_signal_connect(spi,"clicked",G_CALLBACK(spi_clicked),a);
     a->autosetup=gtk_button_new_with_label("Autosetup");
     gtk_widget_set_tooltip_text(a->autosetup,"Find a periodic signal and automatically choose display and trigger settings");
     gtk_widget_set_sensitive(a->autosetup,FALSE);

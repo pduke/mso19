@@ -198,3 +198,98 @@ headers are unavailable in the host environment; visual and widget-behavior
 checks are on the owner's Debian machine.
 
 Owner reported that the three sliders work in v0.3.18. The detailed checks above remain to be completed individually; no additional hardware validation is implied.
+
+
+## v0.3.19 SPI decoder
+
+Host synthetic tests: all four modes, both bit orders and CS polarities,
+one-way and full-duplex data, arbitrary channel mapping, 1/8/32-bit words,
+consecutive words under one CS, distinct CS assertions, ignored idle clocks,
+partial beginning/end, absent CS, same-sample transitions and insufficient
+clock resolution. Persistence tests cover the new configuration fields,
+defaults from older files and invalid values. The owner built v0.3.21 and
+confirmed initial end-to-end SPI operation as documented below; remaining
+bench tests are still needed.
+
+Bench checklist:
+
+- [ ] Build the GUI and open SPI while stopped and while running. Verify
+  the main instrument remains operable, closing/reopening retains settings,
+  and the decoder shows the held record after Stop.
+- [ ] Use a known low-voltage SPI source with common ground and distinct
+  SCLK/MOSI/MISO/CS connections. Start with a slow clock, mode 0, eight bits,
+  MSB first, active-low CS and known asymmetric words (e.g. MOSI 0x96;
+  MISO 0x53). Set the capture rate to at least ten times the SPI clock,
+  and ensure the CS assertion appears in the record. Confirm exact values.
+- [ ] Exercise modes 1–3, LSB first, alternate word length, missing MISO,
+  active-high CS, multiple words and transactions.
+- [ ] Pan or change display modes; decoder should still refer to the complete
+  actual record. Confirm Setup channel inversion does not alter raw decode.
+- [ ] Capture mid-transaction, omit CS, or reduce sample rate. Confirm warning
+  flags and boundary notices rather than fabricated complete values. A lack
+  of a warning does not prove the sample rate is adequate.
+- [ ] Confirm settings survive restarting, and Autosetup does not expose
+  the private survey frames to the SPI decoder.
+
+
+## v0.3.20 Normal/Single and reset
+
+- [ ] With a slow known clock on digital D0, set Single and digital pattern
+  XXXXXXX1, Rising edge. Arm with no transitions for several seconds, then
+  initiate the clock. Confirm the first valid capture holds and the status
+  reads Single capture complete. Repeat several times, noting any exact
+  post-reset status byte.
+- [ ] Check Stop when no trigger arrives and live settings changes in Normal.
+  Check Auto still produces forced captures if no trigger arrives.
+- [ ] Check slow-clock post-trigger fill completes with accurate time units.
+  Check a real SPI burst at a sample rate at least ten times its clock.
+- [ ] Confirm a reset error fails safely; power-cycle and retest if it persists.
+
+PTY tests exercise transient and persistent reset states, malformed reset
+reply, a never-force wait longer than the old timeout, cancel while armed,
+transport timeout, and post-trigger fill timeout. Single was observed at the
+bench in v0.3.21; Normal, cancellation and extended timing tests remain.
+
+
+## v0.3.21 pending-ready recovery
+
+- [ ] Reproduce repeated Run after the prior observed 0x36 post-reset
+  error without unplugging, and verify that the next armed capture is
+  new, not a previously retained record.
+- [ ] Repeat Single and Auto with a known signal, including Stop while
+  waiting for a trigger. Verify old buffers are not displayed as fresh
+  captures. If recovery still fails, retain the new stage/status diagnostic.
+
+PTY coverage: valid initial-ready, valid post-reset-ready, still-ready
+after consuming the old buffer (FSM reset then idle), persistent ready
+after reset (fail with no configure/arm), malformed old buffer (fail
+without configuration). New capture contains deliberately different
+samples from the discarded record.
+
+
+### Owner-confirmed SPI bench result — December 27, 2026
+
+Hardware: MSO-19.2 model 6/revision 0, S/N 000799, GTK4 GUI v0.3.21 on
+owner's Debian i5. Screenshots show Single capture complete, Digital view,
+20 µs/div, nominal 1 MS/s, raw D0 clock, D1 MOSI, D2 MISO, mode 0
+(rising edge, idle low), MSB first, eight bits per word.
+
+- [x] First record: eight clock pulses. Manual inspection of both digital
+  data traces gives 01110110 (0x76). With chip select set to None, the SPI
+  window displayed both 0x76 values, eight bits, and unaligned status
+  (correct because byte alignment was not independently framed).
+- [x] Second Single record: D3 transitions from high to low before the
+  first clock pulse, confirming a changed real capture. Initially the
+  decoder still reported unaligned with CS None. Selecting D3 active-low
+  on the held record produced OK, confirmed by the owner.
+- [x] Held record re-decoding worked without a new acquisition.
+- The screenshots report minimum half-cycle of four samples, no observed
+  timing warning, and nominal 1 MS/s. Approximately 125 kHz clock is
+  inferred from the trace, not independently measured; the sampling
+  density is below the recommended ten samples per clock cycle.
+- The prior repeated 0x36 startup error did not recur in the successful
+  screenshots. The owner did not explicitly confirm whether an intervening
+  power-cycle occurred, so automatic recovery without a power-cycle
+  remains an open bench check.
+- Only the above mode 0 case is physically confirmed. Other settings and
+  independent full-duplex words remain in the extended checklist.

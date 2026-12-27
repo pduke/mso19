@@ -1,6 +1,6 @@
 # MSO-19 for Linux — User guide
 
-Applies to v0.3.18, the working instrument checkpoint. New live hardware transitions and Autosetup await complete bench validation. See the [roadmap](ROADMAP.md) for remaining work.
+Applies to v0.3.21, the SPI bench-tested development checkpoint. New live hardware transitions and Autosetup await complete bench validation. See the [roadmap](ROADMAP.md) for remaining work.
 
 ## 1. Getting started
 
@@ -153,10 +153,24 @@ ADC rail clipping is reported on the display. Moving the trace or changing V/div
 ### Trigger modes
 
 - **Auto** continuously acquires records. It gives normal triggers a chance, then uses a forced capture when necessary.
-- **Normal** displays repeated non-forced captures.
-- **Single** stops after the first accepted non-forced capture.
+- **Normal** waits for a hardware trigger without forcing, then re-arms after each accepted capture.
+- **Single** waits for a hardware trigger without forcing, then stops and holds the first accepted capture. The status line reports Single capture complete.
 
-Normal and Single currently hide auto-forced acquisitions rather than providing an independently validated hardware never-force mode. Their behavior, particularly with slow clocks or absent signals, remains part of bench verification.
+In v0.3.20, Normal/Single remain armed even if no edge arrives for a long time.
+Stop or changes to acquisition settings can cancel the wait. Transport failures
+and a stalled post-trigger record still have deadlines. Actual hardware behavior
+remains part of bench verification. A valid pending data-ready status (0x36) on Run now causes the old
+record to be consumed and discarded, with idle checked before arming.
+After a persistent reset/recovery error, note the displayed status byte,
+power-cycle the instrument, and try again.
+
+For an intermittent SPI clock on D0, select Digital display, Digital pattern,
+`XXXXXXX1`, Rising edge, Single and a suitable short time/div. Press Run,
+wait for the initial instrument setup and the waiting-for-trigger status,
+then generate the burst. For an approximately 250 Hz clock, 1 ms/div (Auto
+rate) is a useful start. Faster clocks require faster sampling. At 200 ms/div,
+the nominal 500 S/s rate cannot resolve a 250 Hz clock reliably and is much too
+slow for typical faster SPI clocks.
 
 ### Analog edge
 
@@ -259,3 +273,59 @@ For debug reports, include hardware model/revision, GUI version, view/trigger mo
 ```
 
 The [bench checklist](TESTING.md) lists remaining tests and their current verification status.
+
+
+## SPI decoding (v0.3.19)
+
+Press **SPI** in the top toolbar to open a separate, modeless decoder window.
+It uses the displayed record's complete 1024 raw digital samples, not just the
+visible horizontal slice. It works in MSO, Scope and Digital views, and does not
+start, stop or modify hardware acquisition. Run to update it with live captures;
+Stop to inspect the held record. Changes to decoder settings apply immediately
+and persist across application restarts.
+
+Default mapping (change to match the actual wiring):
+
+| Wire | Default input |
+|---|---|
+| SCLK | D0 |
+| MOSI | D1 |
+| MISO | D2 |
+| CS | D3, active low |
+
+Choose None for an unconnected MOSI or MISO (at least one data wire is required),
+or for CS if the bus has no select signal. Connect each selected wire to a
+distinct digital input. Display-only inversion and renamed channel labels do not
+change the raw samples used by the decoder.
+
+| SPI mode | Clock idle | Sampling edge |
+|---|---|---|
+| 0 | Low | Rising |
+| 1 | Low | Falling |
+| 2 | High | Falling |
+| 3 | High | Rising |
+
+Set word size (1–32 bits), MSB/LSB first, and CS polarity to match your target.
+Rows show CS transaction number within the buffer, index/time of the first
+observed sampling edge, number of observed bits, and hexadecimal MOSI/MISO.
+An absent data wire is marked --. Partial words are displayed using only the
+observed bits (MSB-first bits accumulate in arrival order; LSB-first bits begin
+at bit zero); they are not padded to pretend a complete transfer.
+
+- **OK**: complete word with observed CS alignment and no detected timing risk.
+- **partial**: fewer than the selected word's bits were captured.
+- **unaligned**: CS already active at buffer start, no CS, or ambiguous assertion;
+  exact word alignment is not established. Alignment resets at the next
+  observed valid CS assertion.
+- **timing?**: successive observed clock edges only one sample apart, data
+  changed in the same sample interval as a sampling edge, or a suspect CS/clock
+  boundary. These rows are tentative, not verified decoded bytes.
+
+The summary reports a CS-active capture boundary even if individual complete
+words precede it. A partial word and an uncertain word can be the same row.
+Timestamps are relative to sample zero and use the captured nominal sample rate.
+Aim for at least 10 samples per SPI clock cycle (more for narrow pulses); select
+a faster sample rate or slow the bus if necessary. No decoder can detect every
+missed transition or prove that sampled edges were not aliased. Use a known
+slow SPI test pattern for initial validation. Hardware SPI pattern triggering
+is separate and not yet implemented.

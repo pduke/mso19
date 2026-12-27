@@ -30,3 +30,5 @@ mso19-vendor-main.c
 /gui/resources.c
 
 /tests/autosetup
+
+/tests/spi

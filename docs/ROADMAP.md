@@ -1,6 +1,6 @@
 # MSO-19 development roadmap
 
-Baseline: v0.3.7 physically observed; v0.3.8 Setup observed by owner; v0.3.10 full-width trace observed by owner; v0.3.11 sidebar reviewed; v0.3.12 muted-sidebar appearance approved by owner; v0.3.14 owner-approved instrument badge; v0.3.15 desktop launcher approved; v0.3.16 Autosetup observed; v0.3.17 MSO centering correction confirmed by owner; v0.3.18 vertical sliders confirmed by owner. The immediate goal is a dependable oscilloscope and logic analyzer, with documented hardware limits rather than guessed register programming.
+Baseline: v0.3.7 physically observed; v0.3.8 Setup observed by owner; v0.3.10 full-width trace observed by owner; v0.3.11 sidebar reviewed; v0.3.12 muted-sidebar appearance approved by owner; v0.3.14 owner-approved instrument badge; v0.3.15 desktop launcher approved; v0.3.16 Autosetup observed; v0.3.17 MSO centering correction confirmed by owner; v0.3.18 vertical sliders confirmed by owner; v0.3.21 Single capture and basic SPI mode 0 decode with/without active-low chip select confirmed at the bench. The immediate goal is a dependable oscilloscope and logic analyzer, with documented hardware limits rather than guessed register programming.
 
 ## Current baseline
 
@@ -27,7 +27,7 @@ The v0.3.8 Setup candidate implements all six tabs with live settings. Verify on
 ## Priority 2 — Complete remaining scope mechanics and verify hardware
 
 - [x] Three vertical sliders: Time/div, V/div and trigger voltage alongside existing precise controls; owner confirmed they work in v0.3.18. Remaining detailed checks are in TESTING.md.
-- [ ] Confirm AC/DC behavior, physical probe selection, keyboard shortcuts, all trigger modes and full live trigger-position range.
+- [ ] Confirm AC/DC behavior, physical probe selection, keyboard shortcuts, all trigger modes and full live trigger-position range. v0.3.20 adds a true never-force wait in Normal and Single; verify delayed bursts, cancellation and repeated reset/arm.
 - [ ] Confirm digital match onset/end semantics, input thresholds and all channels.
 - [ ] Measure each provisional fast and slow clock against known signal; verify Stop and rate changes at slow rates.
 - [ ] Investigate full 2 s/div capture only if a supported 50 S/s clock or another trustworthy acquisition method can be verified; retain the 1 s/div maximum until verified.
@@ -38,7 +38,8 @@ The v0.3.8 Setup candidate implements all six tabs with live settings. Verify on
 
 Begin with SPI decoding, followed by I²C; retain the remaining physical verification checklist.
 
-- [ ] SPI decoding with selectable signals, clock mode/edge, word size, bit order, CS handling and incomplete/undersampled indicators.
+- [x] Initial SPI decoding: v0.3.19 implements selectable channels, modes, word size, order, CS and partial/uncertainty indicators. Synthetic tests pass; v0.3.21 owner confirmed a real mode 0, eight-bit, MSB-first 0x76 MOSI/MISO capture with unaligned status without CS and OK with D3 active-low CS.
+- [ ] Complete extended SPI bench coverage (other modes, bit orders, word lengths, multiple words, alternate routing and boundary/timing cases). See TESTING.md.
 - [ ] I²C decoding with start/restart/stop, address/R/W, ACK/NACK, data and truncation indicators.
 - [ ] SPI and I²C hardware pattern triggers: four eight-bit words with don't-care bits, precise match transitions, independently verified routing/register behavior. Do not confuse software decoder operation with hardware-trigger support.
 

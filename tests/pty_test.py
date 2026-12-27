@@ -82,8 +82,22 @@ def forced_test(label, failure=None, dac=344, dac_frame=DAC):
         if failure != "busy":
             assert frame(master, len(RESET)) == RESET
             assert frame(master) == STATUS
-            os.write(master, b"\x34" if failure == "reset" else b"\x21")
-            if failure != "reset":
+            os.write(master, b"\x34" if failure in ("reset","reset-transient") else b"\x40" if failure=="reset-malformed" else b"\x21")
+            if failure == "reset":
+                # Persistent recognizable non-idle state must fail without
+                # any further configuration or arm writes.
+                deadline=time.monotonic()+3
+                while proc.poll() is None:
+                    assert time.monotonic()<deadline
+                    if select.select([master],[],[],.05)[0]:
+                        assert frame(master)==STATUS
+                        os.write(master,b"\x34")
+            if failure == "reset-transient":
+                assert frame(master)==STATUS
+                os.write(master,b"\x35")
+                assert frame(master)==STATUS
+                os.write(master,b"\x31")
+            if failure not in ("reset","reset-malformed"):
                 for expected in (CLOCK, dac_frame, LOGIC, CONFIG, ARM, FORCE):
                     assert frame(master, len(expected)) == expected
                 assert frame(master) == STATUS
@@ -96,8 +110,8 @@ def forced_test(label, failure=None, dac=344, dac_frame=DAC):
                         os.write(master, data[i:i+59])
                         time.sleep(.001)
         stdout, stderr = proc.communicate(timeout=3)
-        expected = {"busy": errno.EBUSY, "reset": errno.EPROTO, "timeout": errno.ETIMEDOUT}
-        pair = (1, f"errno {expected[failure]}") if failure else (0, "capture OK")
+        expected = {"busy": errno.EBUSY, "reset": errno.EPROTO, "reset-malformed": errno.EPROTO, "timeout": errno.ETIMEDOUT}
+        pair = (1, f"errno {expected[failure]}") if failure in expected else (0, "capture OK")
         assert (proc.returncode, stdout.strip()) == pair, (stdout, stderr)
         assert not select.select([master], [], [], 0)[0], "unexpected extra TX"
         print("PASS:", label)
@@ -110,7 +124,9 @@ def forced_test(label, failure=None, dac=344, dac_frame=DAC):
 
 forced_test("forced capture: exact reset/configure/arm/force/poll/buffer")
 forced_test("forced capture rejects initially armed instrument", "busy")
-forced_test("forced capture stops on unexpected reset status", "reset")
+forced_test("forced capture stops on persistent non-idle reset status", "reset")
+forced_test("forced capture tolerates briefly unsettled reset before idle", "reset-transient")
+forced_test("forced capture rejects malformed reset reply without configuration", "reset-malformed")
 forced_test("forced capture times out waiting for status", "timeout")
 
 # DAC 512 (high=2, low=0) changes only the two DAC words.
@@ -336,3 +352,121 @@ def live_reconfigure(busy=False):
         os.close(master); os.close(slave)
 live_reconfigure()
 live_reconfigure(True)
+
+# A true hardware-trigger wait must not issue FORCE, even after the ordinary
+# acquisition deadline. Stop uses the same checked idle cancellation sequence.
+def triggered_test(mode):
+    master,slave=pty.openpty()
+    proc=subprocess.Popen(["./tests/transport",os.ttyname(slave),mode],
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    def status(value):
+        assert frame(master)==STATUS
+        os.write(master,bytes([value]))
+    try:
+        status(0x21)
+        assert frame(master,len(RESET))==RESET
+        status(0x21)
+        for packet in (CLOCK,DAC,LOGIC,CENTERED,DC,ARM):
+            assert frame(master,len(packet))==packet
+        if mode=="triggered-cancel":
+            for _ in range(120):
+                status(0x34)
+            packet=registers((14,0x91),(14,0x90))
+            assert frame(master,len(packet))==packet
+            status(0x31)
+            expected=(1,f"errno {errno.ECANCELED}")
+        elif mode=="triggered-io-timeout":
+            assert frame(master)==STATUS
+            expected=(1,f"errno {errno.ETIMEDOUT}")
+        elif mode=="triggered-fill-timeout":
+            deadline=time.monotonic()+3
+            while proc.poll() is None:
+                assert time.monotonic()<deadline
+                if select.select([master],[],[],.05)[0]:
+                    status(0x35)
+            expected=(1,f"errno {errno.ETIMEDOUT}")
+        else:
+            deadline=time.monotonic()+.9
+            while time.monotonic()<deadline:
+                status(0x34)
+            status(0x35)
+            status(0x36)
+            assert frame(master)==BUFFER
+            for i in range(0,len(data),59): os.write(master,data[i:i+59])
+            expected=(0,"triggered capture OK")
+        stdout,stderr=proc.communicate(timeout=3)
+        assert (proc.returncode,stdout.strip())==expected,(stdout,stderr,mode)
+        assert not select.select([master],[],[],0)[0],"unexpected extra TX"
+        print("PASS:",mode,"— never forced")
+    finally:
+        if proc.poll() is None:
+            proc.kill();proc.wait()
+        os.close(master);os.close(slave)
+for command in ("triggered","triggered-cancel","triggered-io-timeout","triggered-fill-timeout"):
+    triggered_test(command)
+
+# An unread ready record (0x36) must be consumed and never mistaken for
+# the newly requested capture. Reuse only after the controller reports idle.
+def pending_ready_test(when, outcome="idle"):
+    master,slave=pty.openpty()
+    proc=subprocess.Popen(["./tests/transport",os.ttyname(slave),"capture"],
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    def expect(packet):
+        actual=frame(master,len(packet))
+        assert actual==packet,(actual.hex(),packet.hex())
+    def status(value):
+        expect(STATUS)
+        os.write(master,bytes([value]))
+    def old_buffer():
+        expect(BUFFER)
+        # A stale record with different values from the new expected record.
+        stale=bytes([0x40,0x40,0x40])*1024
+        if outcome=="malformed":
+            stale=b"\x21"+stale[1:]
+        for i in range(0,len(stale),59):
+            os.write(master,stale[i:i+59])
+        if outcome=="malformed":
+            return
+        status(0x36 if outcome in ("latched","stuck") else 0x31)
+        if outcome in ("latched","stuck"):
+            expect(registers((14,0x91),(14,0x90)))
+            if outcome=="latched":
+                status(0x34)  # brief transition before idle
+                status(0x31)
+            else:
+                deadline=time.monotonic()+3
+                while proc.poll() is None:
+                    assert time.monotonic()<deadline
+                    if select.select([master],[],[],.05)[0]:
+                        status(0x36)
+    try:
+        status(0x36 if when=="initial" else 0x21)
+        if when=="initial":
+            old_buffer()
+        if when=="post-reset" or outcome not in ("stuck","malformed"):
+            expect(RESET)
+            status(0x36 if when=="post-reset" else 0x21)
+            if when=="post-reset":
+                old_buffer()
+        if outcome not in ("stuck","malformed"):
+            for packet in (CLOCK,DAC,LOGIC,CONFIG,ARM,FORCE):
+                expect(packet)
+            status(0x36)
+            expect(BUFFER)
+            for i in range(0,len(data),59):
+                os.write(master,data[i:i+59])
+            expected=(0,"capture OK")
+        else:
+            expected=(1,f"errno {errno.EPROTO}")
+        stdout,stderr=proc.communicate(timeout=3)
+        assert (proc.returncode,stdout.strip())==expected,(stdout,stderr,when,outcome)
+        assert not select.select([master],[],[],0)[0],"unexpected extra TX"
+        print("PASS: pending ready buffer",when,outcome,"— requires verified idle")
+    finally:
+        if proc.poll() is None:
+            proc.kill();proc.wait()
+        os.close(master);os.close(slave)
+for when,outcome in (("initial","idle"),("post-reset","idle"),
+                     ("post-reset","latched"),("post-reset","stuck"),
+                     ("post-reset","malformed")):
+    pending_ready_test(when,outcome)

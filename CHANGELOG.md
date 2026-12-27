@@ -2,6 +2,28 @@
 
 Historical versions are development milestones; entries do not imply all introduced behavior was hardware-validated at the time. Detailed original notes are preserved in the [development archive](docs/archive/DEVELOPMENT-NOTES-through-0.3.7.md).
 
+## 0.3.21 — recover a pending data-ready state
+
+- Owner reproduced the startup error on every Run and reported post-reset status 0x36 (ADC enabled, data ready). Merely waiting for idle is not sufficient if the previous buffer or ready flag is retained.
+- If startup or post-ADC-reset status reports valid data ready, read exactly one old 3072-byte buffer and verify its framing. Discard it without displaying it as a new capture. Check idle; if the ready flag remains, issue the existing controller-reset/ADC-enable sequence used by Stop, then wait for verified idle.
+- Fail safely on malformed or incomplete data, unexpected controller states or persistent non-idle after the reset. Do not loop indefinitely or write new acquisition configuration before idle. No new hardware register operations.
+- Add PTY regressions for initial/post-reset ready, retained ready after reading, persistent ready and malformed stale data. All host tests passed.
+- Owner built v0.3.21 and demonstrated multiple new Single captures, including a changed D3 waveform after connecting chip select. SPI mode 0, eight bits, MSB first, D0/D1/D2 clock/data decoded 0x76 on both MOSI/MISO. With CS None the decoder correctly reported unaligned; with D3 active-low the owner confirmed OK. This is the initial SPI bench checkpoint, not exhaustive validation. Whether recovery occurred without a USB power-cycle was not explicitly reported.
+
+## 0.3.20 — true Normal/Single trigger wait and reset diagnostics
+
+- Owner observed intermittent Single captures while testing the SPI clock and a post-reset protocol error. Previously the GUI used Auto acquisition internally for all modes, forcing after 50 ms and discarding forced frames in Normal/Single. Those re-arm gaps could miss a burst.
+- Introduce a separate prepared hardware-trigger wait that never issues the force command. Normal repeats; Single stops on an accepted capture; both stay armed until a trigger, Stop or a settings change. Keep serial transaction deadlines and bound post-trigger buffer fill. Auto and CLI forced-capture behavior are retained.
+- After startup reset, poll recognizable controller states for up to 500 ms before rejecting persistent non-idle status. Continue only after observed idle; reject malformed replies without further configuration. Include the actual post-reset status byte in the GUI error when available.
+- SPI decoding is unchanged. Host transport simulation and physical hardware validation are separate; no new undocumented register programming.
+
+## 0.3.19 — SPI decoder test candidate
+
+- Add a modeless SPI window decoding the actual displayed 1024-sample record, independent of the chosen waveform display mode. Updates on accepted live records, permits inspection while stopped, and excludes private Autosetup survey captures.
+- Independently assign raw D0–D7 to SCLK, MOSI, MISO and optional chip select; MOSI or MISO may be absent. All four SPI modes, 1–32-bit words, MSB/LSB first, either CS polarity. Save decoder choices in the existing settings file; no hardware reconfiguration.
+- Show transaction/word sample position, buffer-relative time, actual bit count, MOSI/MISO hexadecimal and status. Flag partial words, unknown alignment on capture entry or absent CS, simultaneous edges and visibly undersampled clock. Aliasing cannot be excluded from sampled data.
+- Host synthetic SPI and settings regressions passed. GTK4 build and physical SPI capture still require bench verification. No hardware SPI trigger register changes or test-generator firmware changes.
+
 ## 0.3.18 — vertical instrument sliders
 
 - Add native vertical Time/div, V/div and trigger-level sliders alongside existing numerical controls. Keep standard 1/2/5 detents and Full record, exact trigger entry, and existing horizontal pan/View center.

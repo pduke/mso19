@@ -294,6 +294,61 @@ static void pause_ms(unsigned ms)
     while (nanosleep(&t, &t) < 0 && errno == EINTR) {}
 }
 
+/* Wait for an idle controller after a reset. A valid data-ready state may
+ * instead be returned to the caller for explicit buffer disposal. */
+static int wait_reset_state(mso19_device *d,uint8_t *status,unsigned *valid,
+                            int accept_ready)
+{
+    int64_t start=now_ms();
+    if (start<0) return -1;
+    for (;;) {
+        /* Preserve the actual received byte, including malformed replies. */
+        if (request(d,2,status,1)<0) return -1;
+        *valid=1;
+        unsigned state=*status&0xf;
+        if (*status&0x40) { errno=EPROTO; return -1; }
+        if (state==1) return 0;
+        if (accept_ready && (*status&0x1f)==0x16) return 1;
+        if (state<3 || state>6) { errno=EPROTO; return -1; }
+        int64_t now=now_ms();
+        if (now<0) return -1;
+        if (now-start>=500) { errno=EPROTO; return -1; }
+        pause_ms(20);
+    }
+}
+
+/* Caller has observed ready + ADC enabled (e.g. 0x36). Consume exactly
+ * one old buffer, validate its framing, and prove idle. Some controller
+ * states may retain the ready flag until the already-used FSM reset. */
+static int discard_pending_capture(mso19_device *d,mso19_capture_report *r)
+{
+    uint8_t raw[MSO19_BUFFER_BYTES];
+    mso19_sample discarded[MSO19_SAMPLES];
+    r->stage="discard pending ready buffer";
+    if (request(d,1,raw,sizeof raw)<0 ||
+        mso19_decode_samples(raw,sizeof raw,discarded)<0) return -1;
+    r->stage="verify idle after pending buffer";
+    if (mso19_status(d,&r->last_status)<0) return -1;
+    r->polls++;
+    if ((r->last_status&0xf)!=1) {
+        if ((r->last_status&0x1f)!=0x16) { errno=EPROTO; return -1; }
+        /* Same two control writes used by cooperative cancellation. */
+        const struct reg_value reset_fsm[]={{14,0x91},{14,0x90}};
+        r->stage="clear retained data-ready state";
+        if (write_registers(d,reset_fsm,2)<0) return -1;
+        pause_ms(10);
+        r->stage="verify idle after controller reset";
+        unsigned valid=0;
+        if (wait_reset_state(d,&r->last_status,&valid,0)<0) {
+            if (valid) r->polls++;
+            return -1;
+        }
+        r->polls++;
+    }
+    r->discarded_ready++;
+    return 0;
+}
+
 static int configure_capture(mso19_device *d, unsigned dac_offset,
                          unsigned trigger_pos, unsigned trigger_word, unsigned clock_word, unsigned slow, mso19_capture_report *r)
 {
@@ -305,19 +360,24 @@ static int configure_capture(mso19_device *d, unsigned dac_offset,
     r->stage = "initial status";
     if (mso19_status(d, &r->initial_status) < 0) return -1;
     r->initial_valid = 1;
-    /* A fresh power cycle should leave the acquisition controller idle. */
-    if ((r->initial_status & 0xf) != 1 && (r->initial_status & 0xf) != 6) {
-        errno = EBUSY; return -1;
+    /* A previous session may have left an unread ready record. Never
+     * configure a busy controller, and do not publish a stale record. */
+    if ((r->initial_status&0x1f)==0x16) {
+        if (discard_pending_capture(d,r)<0) return -1;
+    } else if ((r->initial_status&0xf)!=1) {
+        errno=EBUSY; return -1;
     }
 
     const struct reg_value reset[] = {{15, 0}, {14, 0x50}, {14, 0x10}};
-    r->stage = "select acquisition bank and reset ADC/controller";
+    r->stage = "select acquisition bank and reset ADC";
     if (write_registers(d, reset, sizeof reset / sizeof reset[0]) < 0) return -1;
     pause_ms(10);
     r->stage = "post-reset status";
-    if (mso19_status(d, &r->reset_status) < 0) return -1;
-    r->reset_valid = 1;
-    if ((r->reset_status & 0xf) != 1) { errno = EPROTO; return -1; }
+    /* Status 0x36 is a legitimate ready buffer, not just a slow reset.
+     * Dispose of it rather than polling a latched ready flag indefinitely. */
+    int reset_state=wait_reset_state(d,&r->reset_status,&r->reset_valid,1);
+    if (reset_state<0) return -1;
+    if (reset_state==1 && discard_pending_capture(d,r)<0) return -1;
 
     /* Keep configuration in the acquisition bank. The default 0x03c6
      * clock setting measured 500 kS/s on the physical MSO-19.2. */
@@ -347,8 +407,10 @@ static int configure_capture(mso19_device *d, unsigned dac_offset,
     return 0;
 }
 
+enum capture_policy { CAPTURE_FORCE, CAPTURE_AUTO, CAPTURE_TRIGGERED };
+
 static int acquire_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
-                        mso19_capture_report *r, int automatic)
+                        mso19_capture_report *r, enum capture_policy policy)
 {
     /* Bit 7 selects DC coupling per vendor ArmMSO implementation. */
     const struct reg_value arm[] = {{14, 0x91}, {14, 0x92}, {14, 0x90}};
@@ -356,7 +418,7 @@ static int acquire_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
     if (write_registers(d, arm, sizeof arm / sizeof arm[0]) < 0) return -1;
     pause_ms(3);
     const struct reg_value force[] = {{14, 0x98}, {14, 0x90}};
-    if (!automatic) {
+    if (policy==CAPTURE_FORCE) {
         r->stage = "force trigger";
         if (write_registers(d, force, sizeof force / sizeof force[0]) < 0) return -1;
         r->forced = 1;
@@ -369,6 +431,7 @@ static int acquire_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
     int64_t capture_timeout=d->timeout_ms;
     if (d->sample_rate && d->sample_rate<10000)
         capture_timeout+=(1000LL*MSO19_SAMPLES+d->sample_rate-1)/d->sample_rate*2;
+    int64_t fired_at=-1;
     while (1) {
         if (d->cancel_capture && d->cancel_capture(d->cancel_data)) {
             const struct reg_value cancel[]={{14,0x91},{14,0x90}};
@@ -384,20 +447,36 @@ static int acquire_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
         }
         int64_t now = now_ms();
         if (now < 0) return -1;
-        if (now - start >= capture_timeout) { errno = ETIMEDOUT; return -1; }
+        /* Normal/Single can remain armed indefinitely. Once a hardware
+         * trigger is observed, bound the time allowed to fill the record.
+         * Individual serial requests always retain their normal deadline. */
+        if ((policy!=CAPTURE_TRIGGERED && now-start>=capture_timeout) ||
+            (policy==CAPTURE_TRIGGERED && fired_at>=0 && now-fired_at>=capture_timeout)) {
+            errno=ETIMEDOUT; return -1;
+        }
         if (mso19_status(d, &r->last_status) < 0) return -1;
         r->polls++;
-        if ((r->last_status & 0xf) == 6) {
+        unsigned state=r->last_status&0xf;
+        if (state == 6) {
             /* The vendor checks the low five bits, including ADC enable. */
-            if (automatic && (r->last_status & 0x1f) != 0x16) {
+            if (policy!=CAPTURE_FORCE && (r->last_status & 0x1f) != 0x16) {
                 errno = EPROTO; return -1;
             }
             break;
         }
-        /* Give the normal trigger a chance. Do not force an acquisition
-         * that has already triggered and is still filling its buffer. */
-        if (automatic && !r->forced && now - start >= 50 &&
-            (r->last_status & 0xf) != 5) {
+        if (policy==CAPTURE_TRIGGERED) {
+            if (state==5 && fired_at<0) fired_at=now;
+            /* States 3/4 indicate armed; 5 indicates triggered. A brief
+             * idle during arm is tolerated, but a controller that never
+             * reports an armed/triggered state must not appear to wait forever. */
+            if (state!=3 && state!=4 && state!=5 &&
+                (state!=1 || now-start>=capture_timeout)) {
+                errno=EPROTO; return -1;
+            }
+        }
+        /* Auto alone may force. Do not force a record already filling. */
+        if (policy==CAPTURE_AUTO && !r->forced && now - start >= 50 &&
+            state != 5) {
             r->stage = "auto force trigger";
             if (write_registers(d, force, sizeof force / sizeof force[0]) < 0) return -1;
             r->forced = 1;
@@ -423,7 +502,7 @@ int mso19_capture_1mhz(mso19_device *d, unsigned dac_offset,
     if (!samples) { errno = EINVAL; return -1; }
     if (configure_capture(d, dac_offset, 0, 512, 0x03c6, 0, r) < 0) return -1;
     d->sample_rate=MSO19_DEFAULT_RATE;
-    return acquire_capture(d, samples, r, 0);
+    return acquire_capture(d, samples, r, CAPTURE_FORCE);
 }
 
 int mso19_prepare_auto(mso19_device *d, unsigned dac_offset,
@@ -628,18 +707,31 @@ fail:
     return -1;
 }
 
-int mso19_auto_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
-                       mso19_capture_report *r)
+static int prepared_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
+                            mso19_capture_report *r, enum capture_policy policy)
 {
     if (!d || d->fd < 0 || !d->auto_configured || !samples || !r) {
         errno = EINVAL; return -1;
     }
     memset(r, 0, sizeof *r);
-    if (acquire_capture(d, samples, r, 1) < 0) {
+    if (acquire_capture(d, samples, r, policy) < 0) {
         /* A cooperative cancellation checked idle after the FSM reset.
          * Its clock, trigger and DAC configuration are still reusable. */
         if (errno!=ECANCELED) d->auto_configured = 0;
         return -1;
     }
     return 0;
+}
+
+
+int mso19_auto_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
+                      mso19_capture_report *r)
+{
+    return prepared_capture(d,samples,r,CAPTURE_AUTO);
+}
+
+int mso19_triggered_capture(mso19_device *d, mso19_sample samples[MSO19_SAMPLES],
+                           mso19_capture_report *r)
+{
+    return prepared_capture(d,samples,r,CAPTURE_TRIGGERED);
 }

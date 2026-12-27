@@ -31,6 +31,7 @@ typedef struct {
     int color[COLOR_COUNT], style[COLOR_COUNT], width_px[COLOR_COUNT];
     int invert_mask, digital_annotation, cursor_lines, cursor_readouts;
     int measurements, measurement_region, buffer_reference, sample_axis, show_rate;
+    int spi_clock, spi_mosi, spi_miso, spi_cs, spi_mode, spi_bits, spi_lsb, spi_cs_high;
     char channel_name[8][SCOPE_NAME_SIZE];
     char digital_pattern[9];
     char serial[20];
