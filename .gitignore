@@ -28,3 +28,5 @@ mso19-vendor-main.c
 
 # Generated GLib resource source
 /gui/resources.c
+
+/tests/autosetup

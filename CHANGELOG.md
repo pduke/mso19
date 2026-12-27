@@ -2,10 +2,38 @@
 
 Historical versions are development milestones; entries do not imply all introduced behavior was hardware-validated at the time. Detailed original notes are preserved in the [development archive](docs/archive/DEVELOPMENT-NOTES-through-0.3.7.md).
 
+## 0.3.18 — vertical instrument sliders
+
+- Add native vertical Time/div, V/div and trigger-level sliders alongside existing numerical controls. Keep standard 1/2/5 detents and Full record, exact trigger entry, and existing horizontal pan/View center.
+- Time/div and V/div share their existing dropdown selections. The trigger slider shares its calibrated spin-button adjustment, including range changes with probe/device selection. Autosetup and saved settings synchronize controls in both directions; sliders are locked with the instrument controls during Autosetup.
+- Use each section's existing height, with a narrow color-matched slider column and high-contrast handles. No acquisition or register changes. True hardware vertical offset and its slider deferred at owner request.
+- Core host tests passed; owner built/ran v0.3.18 and confirmed the sliders work. Detailed minimum-window and other bench checks remain.
+- Owner deferred true hardware offset, trigger holdoff, waveform zoom and analog pulse-width triggering. Next new feature: SPI decoding, then I²C.
+
+## 0.3.17 — Autosetup analog centering in MSO view
+
+- Fit analog V/div and center from the verified capture independently of trigger source. Digital fallback no longer leaves a usable analog waveform off-screen; retain the selected digital trigger and inactive analog threshold.
+- Digital-only view still leaves analog settings alone; flat, clipped or insufficiently resolved analog data are not treated as usable amplitude.
+- Added regression reproducing a 250 Hz D0 trigger qualifying at the faster survey clock before the analog triangle; verify upward and downward display recovery and trigger preservation. Owner confirmed the centering correction.
+
+## 0.3.16 — Autosetup test candidate
+
+- One-click finite search of supported clocks while stopped or running, with visible progress and Cancel. Analog preference in MSO/Scope and raw digital-bit support in MSO/Digital.
+- Detect repeatable, resolved periods; choose a standard timebase / Auto rate for about four cycles and a calibrated display scale/center/analog midpoint or one-bit digital pattern. Verify a fresh capture at the proposed settings before accepting.
+- Successful search enters continuous Auto mode, rising edge, centered trigger/pan and Stabilize off. Preserve selected view, attenuation, coupling, cursor/measurement and appearance preferences. Digital-only results retain analog voltage settings.
+- Retain held record and normal requested settings throughout search; cancellation, timeout or no suitable periodic waveform leaves previous settings intact. If stopped before a failed or canceled search, stop again. Use the existing serial worker and verified idle/cancel path, not speculative register writes.
+- Host planner and transport regression checks passed. Owner ran Autosetup on the 250 Hz triangle/D0 test; correct timebase but a digital-trigger result retained the old analog center, prompting v0.3.17.
+
+## 0.3.15 — desktop launcher
+
+- Add the supplied analog/digital graticule icon, preserving its proportions as a 256 × 256 PNG.
+- `make desktop` builds the GUI and installs a per-user application-menu and desktop launcher pointing to the current project executable. `make desktop-remove` removes the launchers and installed icon.
+- Match the launcher ID and window icon to the GTK application ID. No instrument behavior changes. Host launcher checks passed; owner approved the installed desktop launcher.
+
 ## 0.3.14 — full instrument badge
 
 - Replace the miniature logo with the owner's supplied MSO-19 Linux Edition graphic, proportionally scaled to 192 × 60 logical pixels, using a high-resolution PNG embedded via a GLib resource.
-- Center existing toolbar controls vertically; no extra row or acquisition/settings changes. Check badge text and toolbar fit on the target machine (visual check pending).
+- Center existing toolbar controls vertically; no extra row or acquisition/settings changes. Owner screenshot and feedback confirm the badge fits the maximized toolbar; minimum window check pending.
 
 ## 0.3.13 — instrument logo
 

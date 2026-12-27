@@ -2,9 +2,9 @@
 
 A standalone native Linux application for the Link Instruments MSO-19 mixed-signal oscilloscope and logic analyzer. Written in C with a GTK4 desktop interface, a native instrument library and a diagnostic command-line tool. No Windows, Wine, Sigrok or JAC runtime is required.
 
-**Current version: 0.3.14 (instrument badge test candidate).**
+**Current version: 0.3.18 (working instrument checkpoint).**
 
-The developer's MSO-19.2 (USB ID `3195:f190`, model 6, revision 0) has been used for physical testing on Debian 12. The v0.3.7 GUI has been built and used at the bench. The v0.3.8 Setup dialog was observed running by the owner; v0.3.9 was observed running; v0.3.10 was observed with a full-width trace on the owner’s instrument; v0.3.11 improved sidebar readability; v0.3.12 muted-sidebar appearance was observed and approved by the owner; v0.3.14 adds the owner-supplied MSO-19 Linux Edition logo. Other hardware revisions and the slower clock settings require further verification.
+The developer's MSO-19.2 (USB ID `3195:f190`, model 6, revision 0) has been used for physical testing on Debian 12. The v0.3.7 GUI has been built and used at the bench. The v0.3.8 Setup dialog was observed running by the owner; v0.3.9 was observed running; v0.3.10 was observed with a full-width trace on the owner’s instrument; v0.3.11 improved sidebar readability; v0.3.12 muted-sidebar appearance was observed and approved by the owner; v0.3.14 was observed with the owner-approved MSO-19 Linux Edition badge; v0.3.15 desktop launcher was approved by the owner; v0.3.16 Autosetup was observed at the bench; v0.3.17 corrected analog display centering (confirmed by owner); v0.3.18 adds three native vertical sliders, which the owner confirmed working. Other hardware revisions and the slower clock settings require further verification.
 
 ## Features
 
@@ -12,8 +12,10 @@ The developer's MSO-19.2 (USB ID `3195:f190`, model 6, revision 0) has been used
 - Calibrated voltage display, selectable physical probe attenuation and adjustable voltage scale and view center.
 - Analog edge and eight-bit digital pattern triggering; Auto, Normal and Single modes; live source, pattern and edge changes (bench-test candidate).
 - Automatic and manual sample-rate selection; ten horizontal divisions and record pan.
+- Native vertical Time/div, V/div and trigger-voltage sliders alongside precise numerical controls.
 - Six interactive A/B/T time and voltage cursors, fine adjustment, analog mean/min/max/Vpp/frequency/period/duty measurements.
 - Dark GTK theme, compact high-contrast color-coded control panel, scrollable fixed-width readouts, and automatic local settings persistence.
+- Autosetup: bounded periodic-signal search, fresh-record verification and automatic display/trigger settings; Cancel or no suitable signal retains the previous settings.
 - Six-tab Setup window with appearance, logic display, cursors, selectable measurements, horizontal readout preferences and About.
 - Native C library, CLI and synthetic/serial-simulator tests.
 
@@ -30,6 +32,16 @@ make
 ```
 
 `make` builds the library and CLI, and the GUI when GTK4 development files are detected. To explicitly build the desktop application, run `make gui`. The executables are in the project root; no installation or root privileges are needed to launch them.
+
+### Desktop launcher
+
+From the project root, run `make desktop` as your normal user (no sudo).
+The launcher uses the project executable in place, so later builds automatically
+appear when launching MSO-19 Linux Edition from your desktop or application menu.
+Some desktops require **Allow Launching** on a newly installed desktop shortcut.
+If the desktop does not support shortcut icons, use the application menu.
+Run `make desktop-remove` to remove the shortcuts and installed icon; the source,
+build and saved preferences are not removed.
 
 Connect the instrument using USB, initially with signal leads disconnected. Close other applications accessing the instrument. Select the detected device in the GUI and start acquisition with **Run**. See the [user guide](docs/USER-GUIDE.md) for probe settings, triggering and measurements.
 

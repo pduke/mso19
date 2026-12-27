@@ -1,6 +1,6 @@
 # MSO-19 for Linux — User guide
 
-Applies to v0.3.14, the instrument-badge test candidate. The new live hardware transitions await bench validation; Autosetup is not implemented. See the [roadmap](ROADMAP.md) for remaining work.
+Applies to v0.3.18, the working instrument checkpoint. New live hardware transitions and Autosetup await complete bench validation. See the [roadmap](ROADMAP.md) for remaining work.
 
 ## 1. Getting started
 
@@ -9,6 +9,8 @@ Build using the instructions in [README](../README.md). Connect the instrument v
 ```sh
 ./mso19
 ```
+
+Alternatively, run `make desktop` once from the project root to install the MSO-19 Linux Edition desktop and application-menu launcher (no sudo). Rebuilding the GUI updates the executable that launcher opens.
 
 The device selector shows detected MSO-19 instruments. **Scan** refreshes the list. Choose the correct instrument and connect a known low-voltage test signal using the appropriate physical probe and circuit ground. Consult the instrument's own input specifications; the displayed scale is a measurement range, not an electrical protection rating. Do not connect unknown or hazardous voltages.
 
@@ -36,6 +38,68 @@ Suggested initial GUI settings for this known 0–3.3 V signal, with the physica
 | Trigger position | Pre 50% |
 
 Expect about two to three triangle periods across a 10 ms-wide plot. The 10-bit acquisition data and the PIC's 5-bit DAC can make individual steps visible. A trial current waveform screenshot from the owner's v0.3.7 build reported 250.6 Hz, 3.3082 Vpp and 49.8% duty; this is a functional example, not a traceable calibration.
+
+### Autosetup
+
+Press **Autosetup** in the top toolbar either while stopped or during acquisition.
+It searches the supported sample clocks from fast to slow for a repeatable,
+adequately sampled periodic signal. The status line shows search/verification
+progress. It uses a separate temporary acquisition request, so the previous
+trace and settings remain visible until a candidate passes a fresh-record
+check. **Cancel** retains the previous run/stop state and settings; **Stop**
+cancels and stops. Acquisition settings are temporarily locked during the search.
+
+In Scope view, only the analog channel is considered; in MSO view, analog is
+preferred at each clock, with a periodic raw digital input as fallback. In
+Digital view it examines D0–D7. Successful Autosetup:
+
+- Selects a standard Time/div and Auto sample rate to show about four periods.
+- For analog, chooses a V/div with headroom, centers the display and selects
+  the signal midpoint as rising-edge trigger level.
+- For digital, selects the first suitable periodic raw input and its one-bit
+  high-level pattern. In MSO view, fit V/div and center to usable analog
+  samples from the verified record even with a digital trigger; retain the
+  inactive analog threshold. In Digital-only view, leave analog settings unchanged.
+- Selects Auto trigger mode, rising edge, Pre 50%, centered pan and Stabilize
+  off. Acquisition continues running. A hardware trigger that was not observed
+  in the verification frame is explicitly reported, not claimed as confirmed.
+
+Probe factor, AC/DC selection, view mode, cursors and Setup preferences are
+preserved. V/div and View center are display controls, not hardware gain or
+offset or protection. The search does not perform undocumented register or
+calibration writes. Check the physical probe and input rating before measuring.
+
+A typical repetitive waveform is found quickly. DC, insufficient amplitude,
+clipping, noise, irregular/pulse-only signals and poorly resolved periods may
+not qualify; no-signal searches can take several seconds because of the slow
+clocks. The search has a 60-second deadline (an ongoing transport transaction
+may need its existing cancellation/timeout to finish). A canceled, timed-out,
+or unsuccessful Autosetup retains the previous settings and held trace; if
+initially stopped it returns to stopped. A transport error may require the
+usual Stop/Run or power-cycle recovery. All rate/frequency values remain
+estimates at provisional clocks; verification reduces, but cannot eliminate,
+sampling and aliasing errors.
+
+### Quick vertical sliders
+
+The Horizontal, Trigger and Vertical sections each have a narrow slider next
+to the existing controls. Move the slider or use the dropdown/voltage entry;
+the other control follows immediately. Sliders change the same settings and
+use the same live acquisition behavior as the existing controls.
+
+- **Horizontal:** up = longer Time/div, down = shorter; each mark is a
+  standard selectable Time/div. The bottom detent selects Full record.
+  A standard Time/div switches the sample rate to Auto as before.
+- **Trigger:** up raises the voltage threshold, down lowers it. The slider
+  shares the calibrated voltage range with the numerical entry, including
+  probe scaling. The analog level is inactive when digital triggering.
+- **Vertical:** up = more V/div (smaller displayed waveform), down = greater
+  display sensitivity. View center remains its separate numeric control.
+
+All three remain adjustable while ordinary acquisition runs. Autosetup
+temporarily locks them, then updates their positions along with the accepted
+settings. No extra saved slider preferences or hardware gain/offset settings
+are introduced.
 
 ## 2. Display and acquisition
 
@@ -82,7 +146,7 @@ Changing Time/div, pan or Stabilize updates the displayed viewport immediately u
 - **Probe**: 1× or 10×, matching the actual probe attenuation.
 - **Coupling**: DC or AC. The AC/DC selector requests the instrument coupling bit. DC capture has bench precedent; AC behavior and live probe changes still require independent verification. Switch physical probe attenuation with acquisition stopped for a conservative repeatable measurement.
 
-ADC rail clipping is reported on the display. Moving the trace or changing V/div cannot recover saturated samples. Hardware vertical offset is not yet exposed.
+ADC rail clipping is reported on the display. Moving the trace or changing V/div cannot recover saturated samples. True hardware vertical offset is deferred; View center remains a software display adjustment.
 
 ## 5. Triggers
 

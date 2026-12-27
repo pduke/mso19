@@ -1,6 +1,6 @@
 # MSO-19 development roadmap
 
-Baseline: v0.3.7 physically observed; v0.3.8 Setup observed by owner; v0.3.10 full-width trace observed by owner; v0.3.11 sidebar reviewed; v0.3.12 muted-sidebar appearance approved by owner; v0.3.14 full instrument-badge candidate. The immediate goal is a dependable oscilloscope and logic analyzer, with documented hardware limits rather than guessed register programming.
+Baseline: v0.3.7 physically observed; v0.3.8 Setup observed by owner; v0.3.10 full-width trace observed by owner; v0.3.11 sidebar reviewed; v0.3.12 muted-sidebar appearance approved by owner; v0.3.14 owner-approved instrument badge; v0.3.15 desktop launcher approved; v0.3.16 Autosetup observed; v0.3.17 MSO centering correction confirmed by owner; v0.3.18 vertical sliders confirmed by owner. The immediate goal is a dependable oscilloscope and logic analyzer, with documented hardware limits rather than guessed register programming.
 
 ## Current baseline
 
@@ -13,7 +13,7 @@ Implemented does not imply independently verified. Current [bench tests](TESTING
 
 ## Priority 1 — Setup dialog and instrument usability
 
-The v0.3.8 Setup candidate implements all six tabs with live settings. Verify on hardware before marking the corresponding items complete; alternate logic thresholds remain deferred pending protocol verification. Autosetup follows. Maintain the narrow control panel and proper waveform height; use a distinct native GTK design.
+The v0.3.8 Setup candidate implements all six tabs with live settings. Verify on hardware before marking the corresponding items complete; alternate logic thresholds remain deferred pending protocol verification. Owner confirmed the Autosetup centering correction; remaining bench checks are listed below. Maintain the narrow control panel and proper waveform height; use a distinct native GTK design.
 
 - [ ] Colors and Lines: customize analog, D0–D7, grid, background, text and cursor colors/styles. Verify actual lead color mapping; contrast-safe defaults.
 - [ ] Logic Analyzer: editable names, reset names, independent display inversion (define raw versus inverted trigger/decoder behavior), logic-family selection only with verified threshold mapping, pulse-width/frequency display modes.
@@ -22,15 +22,11 @@ The v0.3.8 Setup candidate implements all six tabs with live settings. Verify on
 - [ ] Miscellaneous: trigger-relative versus buffer-relative cursor reference; time versus sample index; show/hide physical sample rate. Native sliders (not rotary knobs).
 - [ ] About: version, project identity and optional device information.
 - [ ] Extend settings persistence and validation to new options, without silently losing earlier settings.
-- [ ] Autosetup: finite, safe signal search chooses useful timebase, scale, display center, trigger level and mode; never changes physical probe factor or writes undocumented output/offset registers. Restore previous settings if unsuccessful.
+- [ ] Autosetup: v0.3.16 implements finite search and fresh-record verification; v0.3.17 corrects analog centering with digital fallback; bench-check analog/digital, stopped/running, no-signal, cancel, error recovery, and previous-settings preservation.
 
 ## Priority 2 — Complete remaining scope mechanics and verify hardware
 
-- [ ] Four vertical sliders: time/div, V/div, hardware offset once verified, trigger voltage; readable values. Retain manual sample-rate access.
-- [ ] True hardware vertical offset (current View center is display pan only); characterize DAC, calibration and trigger compensation.
-- [ ] Holdoff: verify actual vendor trigger-to-acquisition delay meaning rather than substituting ordinary re-arm holdoff.
-- [ ] Zoom fit, 1:1, 1:2, 1:5, 1:10; preserve real 1024-sample boundary and physical units.
-- [ ] Analog pulse-width triggering; verify width/threshold and modes against protocol.
+- [x] Three vertical sliders: Time/div, V/div and trigger voltage alongside existing precise controls; owner confirmed they work in v0.3.18. Remaining detailed checks are in TESTING.md.
 - [ ] Confirm AC/DC behavior, physical probe selection, keyboard shortcuts, all trigger modes and full live trigger-position range.
 - [ ] Confirm digital match onset/end semantics, input thresholds and all channels.
 - [ ] Measure each provisional fast and slow clock against known signal; verify Stop and rate changes at slow rates.
@@ -38,7 +34,9 @@ The v0.3.8 Setup candidate implements all six tabs with live settings. Verify on
 - [ ] Review stopped/running/waiting/single-complete indicators; consider single Go/Stop toggle per original agreed spec.
 - [ ] Bench-verify v0.3.9 live source, pattern, edge, coupling, rate, trigger mode and position; no manual Stop/Run required in the candidate.
 
-## Priority 3 — Serial protocols
+## Priority 3 — Serial protocols (next new features)
+
+Begin with SPI decoding, followed by I²C; retain the remaining physical verification checklist.
 
 - [ ] SPI decoding with selectable signals, clock mode/edge, word size, bit order, CS handling and incomplete/undersampled indicators.
 - [ ] I²C decoding with start/restart/stop, address/R/W, ACK/NACK, data and truncation indicators.
@@ -46,7 +44,7 @@ The v0.3.8 Setup candidate implements all six tabs with live settings. Verify on
 
 ## Approved but deferred
 
-Pattern and function generator (including PG GO/output connector modes), FFT spectrum, TDR, digital state list, probe calibration. No output programming or calibration writes during the current scope/logic-analyzer development.
+True hardware vertical offset (and its slider; preserve the software View center control), trigger holdoff (verify actual vendor trigger-to-acquisition delay meaning before implementing), waveform zoom (fit, 1:1, 1:2, 1:5, 1:10; preserve real sample boundaries and units), analog pulse-width triggering (verify width, threshold and modes against protocol), pattern and function generator (including PG GO/output connector modes), FFT spectrum, TDR, digital state list, probe calibration. Hardware offset requires future DAC, calibration and trigger-compensation characterization before implementation. No output programming or calibration writes during the current scope/logic-analyzer development.
 
 ## Deliberately excluded
 

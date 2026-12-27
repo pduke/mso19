@@ -1,6 +1,6 @@
 # MSO-19 validation checklist
 
-Baseline: v0.3.7 bench-checked; v0.3.12 muted sidebar observed by owner; v0.3.14 badge candidate; Debian 12, model 6/revision 0. Distinguish host simulations, observed physical behavior, and independently measured quantities. Do not mark an entire feature verified merely because a screen displays a plausible result.
+Baseline: v0.3.7 bench-checked; v0.3.12 muted sidebar observed by owner; v0.3.14 badge observed by owner; v0.3.15 desktop launcher approved; v0.3.16 Autosetup observed; v0.3.17 centering confirmed by owner; v0.3.18 sliders confirmed by owner; Debian 12, model 6/revision 0. Distinguish host simulations, observed physical behavior, and independently measured quantities. Do not mark an entire feature verified merely because a screen displays a plausible result.
 
 ## Host checks
 
@@ -103,3 +103,98 @@ Host tests exercise all 17 timebase choices and 15 supported clock rates, with p
 ## v0.3.14 instrument badge
 
 - [ ] Build GUI; inspect the original MSO-19 Linux Edition badge beside the device selector at normal and minimum window sizes. Confirm aspect ratio, readability, normal-sized centered controls, no missing toolbar buttons, and usable plot/readout area. Launch from a different working directory to confirm the resource is embedded.
+
+
+## v0.3.15 desktop launcher
+
+- [ ] On Debian, run `make desktop` without sudo; launch MSO-19 Linux Edition from the application menu and desktop shortcut. If required, mark the desktop launcher trusted / Allow Launching.
+- [ ] Confirm the supplied icon is visible and the existing executable opens. Rebuild and launch again without reinstalling. Check that `make desktop-remove` removes the launchers and installed icon but preserves the project and preferences.
+
+Host installer test passed in an isolated temporary home: both desktop entries
+validated with desktop-file-validate; GIO launched a test executable through
+a project path containing spaces; icons and launchers were removed correctly;
+a disabled desktop directory skipped the desktop shortcut. GTK build and
+desktop appearance still require target validation.
+
+
+## v0.3.16 Autosetup
+
+Use the known 250 Hz triangle/D0 generator with correct physical attenuation.
+
+- [ ] Deliberately misadjust time/div, V/div, center and trigger; use Autosetup
+  from Stop and again while running. Expect about 2 ms/div, 1 V/div at 3.3 Vpp,
+  Auto rate/mode, centered analog trace, rising-edge midpoint near 1.6 V and
+  Pre 50%; the trace should fill the plot.
+- [ ] Confirm the accepted settings persist on exit/restart. Check probe factor,
+  coupling, view, cursor fractions, annotations and appearance settings are unchanged.
+- [ ] Try square/sine at other known frequencies/amplitudes, including slow
+  signals; compare against independent measurements.
+- [ ] Digital view: D0 then another periodic digital input with analog
+  disconnected. Verify selected raw pattern, trace and trigger behavior.
+  MSO view: verify fallback when analog is unusable.
+- [ ] DC/no signal, noise, irregular edges and safe clipping simulations:
+  deadline reached or no suitable periodic signal; previous settings/held trace
+  retained. From stopped, return to stopped; from Run, resume previous settings.
+- [ ] Cancel during a fast search and slow-rate search; repeat with Stop,
+  Normal waiting for trigger and Single mode; verify no stale survey frame
+  replaces the held trace and no manual restart on ordinary cancellation.
+- [ ] Disconnect safely during a search; verify transport error is surfaced
+  and no speculative reconfiguration is attempted after invalid idle status.
+
+Host planner tests cover calibrated triangle/square/sine, negative DC offset,
+1x/10x, slow signals, digital fallback/selection, verification rate and
+frequency/amplitude checks, DC, noisy/clipped/undersampled and too-short
+records. Actual GTK search lifecycle and hardware trigger alignment need
+target validation.
+
+Full `make test` passed for v0.3.16, including the autosetup planner and existing
+PTY transport cancellation/idle verification, live rate and source changes.
+The planner also passed an undefined-behavior sanitizer run. GTK4 headers
+were unavailable on the host, so these are not GUI or physical verification.
+
+
+## v0.3.17 MSO Autosetup centering
+
+Owner observed v0.3.16 select 2 ms/div and Auto 50 kS/s with digital pattern
+trigger, correctly capturing a roughly 3.3 Vpp triangle, but retaining the
+prior 4.57 V analog view center (off-screen lower peaks).
+
+- [ ] In MSO view, deliberately put the analog waveform below the plot
+  (e.g. center +4.57 V) then above it; press Autosetup each time. Expect
+  about 1.5–1.6 V center and 1 V/div whether analog or digital triggers.
+- [ ] Confirm the digital pattern and inactive analog trigger voltage remain
+  appropriate if a digital candidate wins. Digital-only Autosetup must not
+  change analog display/threshold settings.
+- [ ] If the analog channel is clipped, flat or below useful resolution,
+  preserve the analog display rather than falsely claiming a calibrated fit.
+
+The regression generates the early-digital/late-analog 250 Hz survey frame,
+verifies the selected digital capture, fits the actual analog trace, checks
+both directions and confirms the trigger/timebase are unmodified.
+
+
+## v0.3.18 vertical sliders
+
+- [ ] In MSO view, verify the native sliders are visible, comfortably
+  adjustable, and do not crop the numerical controls. Check minimum size,
+  sidebar scrolling, maximum size and both readout rows.
+- [ ] Drag Time/div between 10 µs/div and 1 s/div, including the Full record
+  detent. The dropdown follows, standard choices select Auto rate, and the
+  waveform remains full-width. Try incompatible manual rate and verify Full
+  record selection moves the slider.
+- [ ] Drag V/div through all twelve steps; the dropdown follows and the trace
+  rescales without changing ADC calibration. Change both dropdowns directly;
+  respective sliders follow. Check keyboard adjustment and persistence.
+- [ ] Move trigger slider up/down while running, adjust precise spin value,
+  drag plot T-voltage, and test 1x/10x selection with matched physical probe.
+  Slider/entry agree and the calibrated range changes with the probe.
+- [ ] Autosetup locks sliders during search. Accepted settings move all three;
+  Cancel retains previous settings and slider positions. Test Stop/Run and
+  exit/restart. Verify digital trigger keeps analog trigger level inactive.
+- [ ] Confirm no new hardware offset control or calibration writes.
+
+Core unit, waveform, settings and autosetup regression tests passed. GTK4
+headers are unavailable in the host environment; visual and widget-behavior
+checks are on the owner's Debian machine.
+
+Owner reported that the three sliders work in v0.3.18. The detailed checks above remain to be completed individually; no additional hardware validation is implied.

@@ -17,6 +17,7 @@
 #include "waveform.h"
 #include "settings.h"
 #include "setup.h"
+#include "autosetup.h"
 
 #define MAX_DEVICES 16u
 #define DIGITAL_SOURCE 0x10000u
@@ -24,7 +25,7 @@
 typedef struct {
     mso19_sample samples[MSO19_SAMPLES];
     guint64 sequence;
-    unsigned sample_rate, trigger_word, digital_config;
+    unsigned sample_rate, trigger_word, digital_config, survey_token;
     gint mode;
     double fps;
     gboolean forced, digital;
@@ -38,6 +39,17 @@ typedef struct {
     GtkWindow *setup_window;
     GtkWidget *window, *device, *probe, *scale, *run, *stop, *scan, *save;
     GtkWidget *coupling, *cursor_readout, *cursor_pick;
+    GtkWidget *autosetup, *zero, *view_buttons[3];
+    GtkWidget *time_slider, *scale_slider, *trigger_slider;
+    /* Main-thread search state; override fields (below) are mutex-protected. */
+    gboolean auto_search, auto_verify, auto_started_stopped;
+    size_t auto_index;
+    unsigned auto_counter, auto_probe;
+    gint64 auto_deadline, auto_stage_deadline, auto_notice_until;
+    autosetup_view auto_view;
+    autosetup_plan auto_plan;
+    char auto_notice[320];
+    unsigned survey_token, survey_rate, survey_trigger, survey_digital;
     gint requested_ac;
     double dc_trigger;
     int view_mode; /* 0 MSO, 1 analog, 2 digital */
@@ -94,9 +106,8 @@ static unsigned probe_factor(App *a)
 
 static double time_per_div(App *a)
 {
-    static const double values[] = {0, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000};
     guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(a->timebase));
-    return i < G_N_ELEMENTS(values) ? values[i] : 200;
+    return i < AUTOSETUP_TIMEBASE_COUNT ? autosetup_timebase_us[i] : 200;
 }
 
 static unsigned sample_rate(App *a)
@@ -195,6 +206,7 @@ static void refresh_time_controls(App *a)
     waveform_view v = waveform_viewport(actual, div, 50);
     gboolean pan_enabled = stabilize_enabled(a)?waveform_guarded_pan_span(v)>0.000001:
                                                v.span_us<v.record_us;
+    if(a->auto_search) pan_enabled=FALSE;
     if (gtk_widget_get_sensitive(a->position) != pan_enabled)
         gtk_widget_set_sensitive(a->position, pan_enabled);
     char msg[192];
@@ -211,9 +223,8 @@ static void refresh_time_controls(App *a)
 
 static double volts_per_div(App *a)
 {
-    static const double values[] = {0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20};
     guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(a->scale));
-    return values[i < G_N_ELEMENTS(values) ? i : 6];
+    return autosetup_scale_v[i < AUTOSETUP_SCALE_COUNT ? i : 6];
 }
 
 static unsigned record_probe(App *a)
@@ -325,26 +336,37 @@ typedef struct {
     App *app;
     unsigned rate, position, trigger, digital;
     gint ac, mode;
+    unsigned survey_token;
 } CaptureRequest;
 
 static CaptureRequest capture_request(App *a)
 {
-    return (CaptureRequest){a,(unsigned)g_atomic_int_get(&a->requested_rate),
+    g_mutex_lock(&a->mutex);
+    CaptureRequest r={a,(unsigned)g_atomic_int_get(&a->requested_rate),
         (unsigned)g_atomic_int_get(&a->requested_position),
         (unsigned)g_atomic_int_get(&a->requested_trigger),
         (unsigned)g_atomic_int_get(&a->requested_digital),
-        g_atomic_int_get(&a->requested_ac),g_atomic_int_get(&a->requested_mode)};
+        g_atomic_int_get(&a->requested_ac),g_atomic_int_get(&a->requested_mode),0};
+    if(a->survey_token) {
+        r.survey_token=a->survey_token;
+        r.rate=a->survey_rate; r.position=503;
+        r.trigger=a->survey_trigger; r.digital=a->survey_digital;
+        r.mode=0;
+    }
+    g_mutex_unlock(&a->mutex);
+    return r;
 }
 static gboolean request_equal(CaptureRequest a,CaptureRequest b)
 {
-    return a.rate==b.rate && a.position==b.position && a.digital==b.digital &&
+    return a.survey_token==b.survey_token && a.rate==b.rate &&
+        a.position==b.position && a.digital==b.digital &&
         ((a.trigger^b.trigger)&((a.digital&DIGITAL_SOURCE)?0x400u:0x7ffu))==0 &&
         a.ac==b.ac && a.mode==b.mode;
 }
 static gboolean frame_current(App *a,const Frame *f)
 {
     CaptureRequest frame={a,f->sample_rate,(unsigned)f->position,f->trigger_word,
-                          f->digital_config,f->ac,f->mode};
+                          f->digital_config,f->ac,f->mode,f->survey_token};
     return request_equal(frame,capture_request(a));
 }
 static int acquisition_cancelled(void *data)
@@ -451,6 +473,7 @@ static gpointer acquisition_worker(gpointer data)
         if(!request_equal(req,capture_request(a))) continue;
         Frame f = {0};
         f.sample_rate = rate;
+        f.survey_token = req.survey_token;
         f.trigger_word = req.trigger;
         f.digital=digital_requested;
         f.digital_config=digital;
@@ -490,7 +513,7 @@ static gpointer acquisition_worker(gpointer data)
         /* The hardware can fire on noise on the wrong slope. Drop those,
          * but show one after 10 in a row so the screen cannot freeze. */
         double miss = f.matching_edge.index - f.position;
-        if (rate>=10000 && !f.digital && !f.forced && (!f.matching_edge.found || miss > 40 || miss < -40) &&
+        if (!req.survey_token && rate>=10000 && !f.digital && !f.forced && (!f.matching_edge.found || miss > 40 || miss < -40) &&
             ++rejected < 10)
             continue;
         rejected = 0;
@@ -580,7 +603,9 @@ static void select_device(App *a)
     gboolean valid = i < a->device_count &&
         a->devices[i].calibration_valid && a->devices[i].vbit_raw &&
         a->devices[i].dac_offset && a->devices[i].dac_offset <= 1023;
-    gtk_widget_set_sensitive(a->run, !a->thread && valid);
+    gtk_widget_set_sensitive(a->run, !a->thread && valid && !a->auto_search);
+    gtk_widget_set_sensitive(a->autosetup,a->auto_search ||
+        (valid && (!a->thread || !g_atomic_int_get(&a->stop_requested))));
 }
 
 static void device_or_probe_changed(GObject *object, GParamSpec *pspec, gpointer data);
@@ -618,6 +643,9 @@ static void rescan(GtkButton *button, gpointer data)
                        "Connect the MSO-19 and select Scan");
 }
 
+static void autosetup_finish(App *a,const Frame *verified,const char *reason,gboolean stop);
+static void autosetup_tick(App *a,const Frame *f);
+
 static void run_clicked(GtkButton *button, gpointer data)
 {
     (void)button;
@@ -635,42 +663,53 @@ static void run_clicked(GtkButton *button, gpointer data)
         g_printerr("Run blocked: device changed or calibration unavailable\n");
         return;
     }
-    gtk_spin_button_update(GTK_SPIN_BUTTON(a->trigger));
-    unsigned raw;
-    if (waveform_trigger_raw(gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger)),
-                             info.vbit_raw, probe_factor(a), &raw) < 0) {
-        set_label(a->status, "Trigger level outside ADC range");
-        g_printerr("Run blocked: trigger level outside ADC range\n");
-        return;
+    if(!a->auto_search) {
+        a->auto_notice_until=0;
+        gtk_spin_button_update(GTK_SPIN_BUTTON(a->trigger));
+        unsigned raw;
+        if (waveform_trigger_raw(gtk_spin_button_get_value(GTK_SPIN_BUTTON(a->trigger)),
+                                 info.vbit_raw, probe_factor(a), &raw) < 0) {
+            set_label(a->status, "Trigger level outside ADC range");
+            g_printerr("Run blocked: trigger level outside ADC range\n");
+            return;
+        }
+        gboolean digital=gtk_drop_down_get_selected(GTK_DROP_DOWN(a->trigger_source))==1;
+        uint8_t bits=0,ignore=0;
+        if (digital && !parse_digital_pattern(
+                gtk_editable_get_text(GTK_EDITABLE(a->digital_pattern)),&bits,&ignore)) {
+            set_label(a->status,"Digital pattern must be 8 characters (D7..D0: 0, 1, X), at least one 0/1");
+            return;
+        }
+        g_atomic_int_set(&a->requested_digital,digital?(gint)(DIGITAL_SOURCE|bits|((unsigned)ignore<<8)):0);
+        a->pattern_invalid=FALSE;
+        a->initial_trigger=raw | (gtk_drop_down_get_selected(GTK_DROP_DOWN(a->edge))==1?0x400u:0u);
+        g_atomic_int_set(&a->requested_trigger,(gint)a->initial_trigger);
     }
-    gboolean digital=gtk_drop_down_get_selected(GTK_DROP_DOWN(a->trigger_source))==1;
-    uint8_t bits=0,ignore=0;
-    if (digital && !parse_digital_pattern(
-            gtk_editable_get_text(GTK_EDITABLE(a->digital_pattern)),&bits,&ignore)) {
-        set_label(a->status,"Digital pattern must be 8 characters (D7..D0: 0, 1, X), at least one 0/1");
-        return;
-    }
-    g_atomic_int_set(&a->requested_digital,digital?(gint)(DIGITAL_SOURCE|bits|((unsigned)ignore<<8)):0);
-    a->pattern_invalid=FALSE;
-    a->initial_trigger=raw | (gtk_drop_down_get_selected(GTK_DROP_DOWN(a->edge))==1?0x400u:0u);
-    g_atomic_int_set(&a->requested_trigger,(gint)a->initial_trigger);
-    a->trigger_position=(unsigned)g_atomic_int_get(&a->requested_position);
-    if (a->trigger_position<3 || a->trigger_position>1020) a->trigger_position=503;
-    remember_device(a);
-    queue_settings_save(a);
     a->active = info;
-    a->active_rate = sample_rate(a);
-    g_atomic_int_set(&a->requested_rate,(gint)a->active_rate);
-    a->visible_rate = a->active_rate;
-    a->visible_vbit = info.vbit_raw;
-    a->visible_probe = probe_factor(a);
-    memset(&a->visible, 0, sizeof a->visible);
-    a->visible_div=time_per_div(a);
-    a->visible_pan=gtk_range_get_value(GTK_RANGE(a->position));
-    a->visible_stabilize=stabilize_enabled(a);
-    a->position_pending=FALSE;
-    a->threshold_pending=FALSE;
-    a->draw_frame_reported = FALSE;
+    if(a->auto_search) {
+        /* The normal requested state and held frame remain intact. */
+        CaptureRequest req=capture_request(a);
+        a->initial_trigger=req.trigger;
+        a->trigger_position=req.position;
+        a->active_rate=req.rate;
+    } else {
+        a->trigger_position=(unsigned)g_atomic_int_get(&a->requested_position);
+        if (a->trigger_position<3 || a->trigger_position>1020) a->trigger_position=503;
+        remember_device(a);
+        queue_settings_save(a);
+        a->active_rate = sample_rate(a);
+        g_atomic_int_set(&a->requested_rate,(gint)a->active_rate);
+        a->visible_rate = a->active_rate;
+        a->visible_vbit = info.vbit_raw;
+        a->visible_probe = probe_factor(a);
+        memset(&a->visible, 0, sizeof a->visible);
+        a->visible_div=time_per_div(a);
+        a->visible_pan=gtk_range_get_value(GTK_RANGE(a->position));
+        a->visible_stabilize=stabilize_enabled(a);
+        a->position_pending=FALSE;
+        a->threshold_pending=FALSE;
+        a->draw_frame_reported = FALSE;
+    }
     g_mutex_lock(&a->mutex);
     memset(&a->shared, 0, sizeof a->shared);
     g_mutex_unlock(&a->mutex);
@@ -681,6 +720,7 @@ static void run_clicked(GtkButton *button, gpointer data)
     gtk_widget_set_sensitive(a->stop, TRUE);
     gtk_widget_set_sensitive(a->scan, FALSE);
     gtk_widget_set_sensitive(a->device, FALSE);
+    select_device(a);
     refresh_metrics(a);
     refresh_voltage_controls(a);
     refresh_time_controls(a);
@@ -692,7 +732,10 @@ static void stop_clicked(GtkButton *button, gpointer data)
     (void)button;
     App *a = data;
     g_atomic_int_set(&a->stop_requested, 1);
+    if(a->auto_search) autosetup_finish(a,NULL,"Canceled — previous settings retained",TRUE);
+    else a->auto_notice_until=0;
     gtk_widget_set_sensitive(a->stop, FALSE);
+    gtk_widget_set_sensitive(a->autosetup,FALSE);
     set_label(a->status, "Stopping acquisition...");
 }
 
@@ -742,11 +785,22 @@ static gboolean update_ui(gpointer data)
     working = a->working;
     g_strlcpy(state, a->worker_message, sizeof state);
     g_mutex_unlock(&a->mutex);
-    if (a->position_pending && f.sequence && frame_current(a,&f))
+    if(a->auto_search) {
+        if(!working) {
+            char failure[300];
+            g_snprintf(failure,sizeof failure,"%s; previous settings retained",state);
+            autosetup_finish(a,NULL,failure,FALSE);
+        }
+        else {
+            autosetup_tick(a,&f);
+            return G_SOURCE_CONTINUE;
+        }
+    }
+    if (a->position_pending && f.sequence && !f.survey_token && frame_current(a,&f))
         a->position_pending=FALSE;
-    if (a->threshold_pending && f.sequence && frame_current(a,&f))
+    if (a->threshold_pending && f.sequence && !f.survey_token && frame_current(a,&f))
         a->threshold_pending=FALSE;
-    if (f.sequence && f.sequence != a->visible.sequence && a->drag_line<5 &&
+    if (f.sequence && !f.survey_token && f.sequence != a->visible.sequence && a->drag_line<5 &&
         !a->position_pending && !a->threshold_pending &&
         (!working || frame_current(a,&f))) {
         if (!a->visible.sequence)
@@ -777,7 +831,7 @@ static gboolean update_ui(gpointer data)
         set_label(a->status,"Invalid digital pattern — last valid source/pattern retained");
     } else if (working && g_str_has_prefix(state,"Waiting for trigger")) {
         set_label(a->status,state);
-    } else if (working && f.sequence) {
+    } else if (working && f.sequence && !f.survey_token) {
         char check[112];
         if (f.digital) {
             g_snprintf(check,sizeof check,"Digital pattern D7..D0");
@@ -819,6 +873,10 @@ static gboolean update_ui(gpointer data)
         refresh_time_controls(a);
         gtk_widget_queue_draw(a->plot);
     }
+    if(!working && strcmp(state,"Stopped") && !strstr(a->auto_notice,state))
+        a->auto_notice_until=0;
+    if(a->auto_notice_until>g_get_monotonic_time())
+        set_label(a->status,a->auto_notice);
     return G_SOURCE_CONTINUE;
 }
 
@@ -1052,7 +1110,7 @@ static void preset_changed(GObject *object,GParamSpec *pspec,gpointer data)
 static void drag_begin(GtkGestureDrag *gesture,double x,double y,gpointer data)
 {
     App *a=data;
-    int hit=cursor_hit(a,x,y);
+    int hit=a->auto_search?0:cursor_hit(a,x,y);
     if (!hit) {
         gtk_gesture_set_state(GTK_GESTURE(gesture),GTK_EVENT_SEQUENCE_DENIED);
         return;
@@ -1226,6 +1284,214 @@ static void horizontal_changed(GObject *object,GParamSpec *pspec,gpointer data)
         gtk_drop_down_set_selected(GTK_DROP_DOWN(a->timebase),0);
     a->adjusting_horizontal=FALSE;
     display_changed(object,NULL,a);
+}
+
+/* The search uses a private acquisition override. User controls and the held
+ * trace are not overwritten until a fresh verification capture succeeds. */
+static void autosetup_controls(App *a,gboolean busy)
+{
+    GtkWidget *controls[]={a->probe,a->coupling,a->scale,a->vertical,a->zero,
+        a->mode,a->timebase,a->rate,a->position,a->trigger,a->edge,
+        a->trigger_source,a->position_before,a->stabilize,a->digital_pattern,
+        a->view_buttons[0],a->view_buttons[1],a->view_buttons[2],
+        a->time_slider,a->scale_slider,a->trigger_slider};
+    for(size_t i=0;i<G_N_ELEMENTS(controls);i++)
+        gtk_widget_set_sensitive(controls[i],!busy);
+    gtk_button_set_label(GTK_BUTTON(a->autosetup),busy?"Cancel":"Autosetup");
+    if(busy) {
+        gtk_widget_set_tooltip_text(a->autosetup,"Cancel Autosetup; keep previous settings and run/stop state");
+        gtk_widget_set_sensitive(a->run,FALSE);
+        gtk_widget_set_sensitive(a->scan,FALSE);
+        gtk_widget_set_sensitive(a->device,FALSE);
+    } else {
+        gtk_widget_set_sensitive(a->scan,!a->thread);
+        gtk_widget_set_sensitive(a->device,!a->thread);
+        refresh_time_controls(a);
+    }
+    select_device(a);
+}
+
+static unsigned autosetup_pattern(const autosetup_plan *p)
+{
+    unsigned bit=1u<<p->channel;
+    return DIGITAL_SOURCE|bit|((255u^bit)<<8);
+}
+
+static void autosetup_stage(App *a,gboolean verify,gboolean first)
+{
+    a->auto_verify=verify;
+    unsigned rate=verify?a->auto_plan.rate:autosetup_search_rates[a->auto_index];
+    unsigned trigger=verify?a->auto_plan.raw_trigger:512;
+    unsigned digital=verify && a->auto_plan.digital?autosetup_pattern(&a->auto_plan):0;
+    /* A new token forces a new completed capture even at the same clock. */
+    if(++a->auto_counter==0) ++a->auto_counter;
+    g_mutex_lock(&a->mutex);
+    a->survey_rate=rate;
+    a->survey_trigger=trigger;
+    a->survey_digital=digital;
+    a->survey_token=a->auto_counter;
+    g_mutex_unlock(&a->mutex);
+    /* Bound each stage and the entire operation. Slow clocks need real
+     * buffer-fill time; allow extra settling when opening a stopped unit. */
+    double seconds=4+2.2*MSO19_SAMPLES/(double)rate+
+        (first && a->auto_started_stopped?4:0);
+    a->auto_stage_deadline=g_get_monotonic_time()+(gint64)(seconds*1e6);
+    char msg[160];
+    if(verify)
+        g_snprintf(msg,sizeof msg,"Autosetup: verifying %.4g Hz at %u S/s…",a->auto_plan.hz,rate);
+    else
+        g_snprintf(msg,sizeof msg,"Autosetup: searching %zu/%zu — %u S/s…",
+                   a->auto_index+1,autosetup_search_count,rate);
+    set_label(a->status,msg);
+}
+
+static void autosetup_finish(App *a,const Frame *verified,const char *reason,gboolean stop)
+{
+    if(!a->auto_search) return;
+    if(!verified && (stop || a->auto_started_stopped))
+        g_atomic_int_set(&a->stop_requested,1);
+    if(verified) {
+        const autosetup_plan *p=&a->auto_plan;
+        /* Publish the accepted record, then apply all normal controls while
+         * the private hardware override still insulates intermediate changes. */
+        a->visible=*verified;
+        a->visible.survey_token=0;
+        a->visible_rate=verified->sample_rate;
+        a->visible_vbit=a->active.vbit_raw;
+        a->visible_probe=a->auto_probe;
+        a->restoring=TRUE;
+        a->adjusting_horizontal=TRUE;
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(a->timebase),p->timebase);
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(a->rate),0);
+        a->adjusting_horizontal=FALSE;
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(a->stabilize),FALSE);
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(a->mode),0);
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(a->position_before),1);
+        request_position(a,503);
+        gtk_range_set_value(GTK_RANGE(a->position),50);
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(a->edge),0);
+        refresh_voltage_controls(a);
+        if(p->adjust_vertical) {
+            gtk_drop_down_set_selected(GTK_DROP_DOWN(a->scale),p->scale);
+            gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->vertical),p->center_v);
+            if(!p->digital)
+                gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->trigger),p->level_v);
+        }
+        if(p->digital) {
+            char pattern[9]="XXXXXXXX";
+            pattern[7-p->channel]='1';
+            gtk_editable_set_text(GTK_EDITABLE(a->digital_pattern),pattern);
+        }
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(a->trigger_source),p->digital?1:0);
+        g_atomic_int_set(&a->requested_rate,(gint)p->rate);
+        g_atomic_int_set(&a->requested_mode,0);
+        request_trigger(a);
+        a->position_pending=FALSE;
+        a->threshold_pending=FALSE;
+        a->visible_div=time_per_div(a);
+        a->visible_pan=50;
+        a->visible_stabilize=FALSE;
+        a->restoring=FALSE;
+        gboolean confirmed=!verified->forced && (p->digital ||
+            (verified->matching_edge.found && fabs(verified->matching_edge.index-verified->position)<=40));
+        char source[40];
+        if(p->digital) g_snprintf(source,sizeof source,"D%u pattern",p->channel);
+        else g_strlcpy(source,"Analog rising edge",sizeof source);
+        g_snprintf(a->auto_notice,sizeof a->auto_notice,
+            "Autosetup: %.4g Hz (est.) • %s • %s",p->hz,source,
+            confirmed?"Auto, HW trigger observed":"Auto, HW trigger not yet confirmed");
+        remember_device(a);
+        queue_settings_save(a);
+    } else {
+        g_snprintf(a->auto_notice,sizeof a->auto_notice,"Autosetup: %s",reason);
+    }
+    g_mutex_lock(&a->mutex);
+    a->survey_token=0;
+    g_mutex_unlock(&a->mutex);
+    a->auto_search=FALSE;
+    a->auto_notice_until=g_get_monotonic_time()+8000000;
+    autosetup_controls(a,FALSE);
+    refresh_metrics(a);
+    refresh_cursor_readout(a);
+    gtk_widget_queue_draw(a->plot);
+    set_label(a->status,a->auto_notice);
+    gtk_widget_set_tooltip_text(a->autosetup,a->auto_notice);
+    g_printerr("%s\n",a->auto_notice);
+}
+
+static void autosetup_next(App *a)
+{
+    if(++a->auto_index>=autosetup_search_count) {
+        autosetup_finish(a,NULL,"No suitable periodic signal; previous settings retained (check connection, DC, noise or clipping)",FALSE);
+        return;
+    }
+    autosetup_stage(a,FALSE,FALSE);
+}
+
+static void autosetup_tick(App *a,const Frame *f)
+{
+    gint64 now=g_get_monotonic_time();
+    if(now>=a->auto_deadline) {
+        autosetup_finish(a,NULL,"Search timed out; previous settings retained",FALSE);
+        return;
+    }
+    if(f->sequence && f->survey_token && frame_current(a,f)) {
+        if(a->auto_verify) {
+            if(autosetup_verify(f->samples,f->sample_rate,a->active.vbit_raw,
+                                a->auto_probe,&a->auto_plan)) {
+                /* Scale and center the actual accepted analog record even
+                 * when the digital channel supplied the periodic trigger.
+                 * The user can recover an off-screen trace in either direction. */
+                if(a->auto_view!=AUTOSETUP_DIGITAL)
+                    autosetup_fit_analog_display(f->samples,a->active.vbit_raw,
+                                                a->auto_probe,&a->auto_plan);
+                autosetup_finish(a,f,NULL,FALSE);
+                return;
+            }
+        } else if(autosetup_analyze(f->samples,f->sample_rate,a->active.vbit_raw,
+                                    a->auto_probe,a->auto_view,&a->auto_plan)) {
+            autosetup_stage(a,TRUE,FALSE);
+            return;
+        }
+        autosetup_next(a);
+    } else if(now>=a->auto_stage_deadline) {
+        autosetup_next(a);
+    }
+}
+
+static void autosetup_clicked(GtkButton *button,gpointer data)
+{
+    (void)button;
+    App *a=data;
+    if(a->auto_search) {
+        autosetup_finish(a,NULL,"Canceled — previous settings retained",FALSE);
+        return;
+    }
+    if(a->thread && g_atomic_int_get(&a->stop_requested)) return;
+    guint selected=gtk_drop_down_get_selected(GTK_DROP_DOWN(a->device));
+    if(selected>=a->device_count || !a->devices[selected].calibration_valid) return;
+    if(a->drag_line) return; /* Do not steal an in-progress cursor drag. */
+    gtk_spin_button_update(GTK_SPIN_BUTTON(a->trigger));
+    gtk_spin_button_update(GTK_SPIN_BUTTON(a->vertical));
+    a->auto_search=TRUE;
+    a->auto_started_stopped=!a->thread;
+    a->auto_index=0;
+    a->auto_probe=probe_factor(a);
+    a->auto_view=a->view_mode==2?AUTOSETUP_DIGITAL:
+                 a->view_mode==1?AUTOSETUP_ANALOG:AUTOSETUP_MSO;
+    a->auto_notice_until=0;
+    a->auto_deadline=g_get_monotonic_time()+60000000;
+    autosetup_stage(a,FALSE,TRUE);
+    autosetup_controls(a,TRUE);
+    if(a->auto_started_stopped) {
+        run_clicked(NULL,a);
+        if(!a->thread) {
+            char failure[300];
+            g_snprintf(failure,sizeof failure,"%s; previous settings retained",
+                       gtk_label_get_text(GTK_LABEL(a->status)));
+            autosetup_finish(a,NULL,failure,FALSE);
+        }
+    }
 }
 
 static void format_duration(char *buf,size_t size,double us)
@@ -1577,7 +1843,16 @@ static void install_control_panel_style(GtkWidget *window)
         ".mso-horizontal label.mso-control-heading { background-color: #2c4f68; }"
         ".mso-trigger label.mso-control-heading { background-color: #644e31; }"
         ".mso-vertical label.mso-control-heading { background-color: #305641; }"
-        "label.mso-control-caption { color: #eff3f8; font-weight: 500; opacity: 1; }";
+        "label.mso-control-caption { color: #eff3f8; font-weight: 500; opacity: 1; }"
+        "scale.mso-control-slider trough { min-width: 6px; background-color: #171d24; }"
+        "scale.mso-control-slider slider {"
+        " min-width: 14px; min-height: 14px; background-image: none;"
+        " background-color: #b9c8d3; border: 1px solid #e8f0f5; border-radius: 8px; }"
+        ".mso-horizontal scale.mso-control-slider highlight { background-color: #658eaa; }"
+        ".mso-trigger scale.mso-control-slider highlight { background-color: #ad9064; }"
+        ".mso-vertical scale.mso-control-slider highlight { background-color: #709c83; }"
+        "scale.mso-control-slider:disabled slider { background-color: #555c63; border-color: #707981; }"
+        "scale.mso-control-slider:disabled highlight { background-color: #50565d; }";
     GtkCssProvider *provider=gtk_css_provider_new();
     gtk_css_provider_load_from_data(provider,css,-1);
     gtk_style_context_add_provider_for_display(gtk_widget_get_display(window),
@@ -1608,6 +1883,88 @@ static GtkWidget *control_section(GtkWidget *panel,const char *title,const char 
     return content;
 }
 
+/* Dropdowns remain the authoritative stepped controls. A slider simply
+ * selects the same existing choice; programmatic changes (including restore,
+ * incompatible manual clocks and Autosetup) update the slider in return. */
+static void slider_choice_changed(GtkRange *range,gpointer data)
+{
+    GtkDropDown *choice=GTK_DROP_DOWN(data);
+    guint index=(guint)lround(gtk_range_get_value(range));
+    if(gtk_drop_down_get_selected(choice)!=index)
+        gtk_drop_down_set_selected(choice,index);
+    if(gtk_range_get_value(range)!=(double)index)
+        gtk_range_set_value(range,index);
+}
+
+static void choice_slider_changed(GObject *object,GParamSpec *pspec,gpointer data)
+{
+    (void)pspec;
+    GtkRange *range=GTK_RANGE(data);
+    guint index=gtk_drop_down_get_selected(GTK_DROP_DOWN(object));
+    if(index!=GTK_INVALID_LIST_POSITION && gtk_range_get_value(range)!=(double)index)
+        gtk_range_set_value(range,index);
+}
+
+static void control_slider_style(GtkWidget *slider,const char *label,const char *tooltip)
+{
+    gtk_widget_add_css_class(slider,"mso-control-slider");
+    gtk_scale_set_draw_value(GTK_SCALE(slider),FALSE);
+    /* Native vertical GTK scales otherwise increase downwards. */
+    gtk_range_set_inverted(GTK_RANGE(slider),TRUE);
+    gtk_widget_set_size_request(slider,24,-1);
+    gtk_widget_set_vexpand(slider,TRUE);
+    gtk_widget_set_valign(slider,GTK_ALIGN_FILL);
+    gtk_widget_set_tooltip_text(slider,tooltip);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(slider),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,label,-1);
+}
+
+static GtkWidget *stepped_slider(GtkWidget *choice,unsigned count,
+                                 const char *label,const char *tooltip)
+{
+    GtkWidget *slider=gtk_scale_new_with_range(GTK_ORIENTATION_VERTICAL,0,count-1,1);
+    gtk_scale_set_digits(GTK_SCALE(slider),0);
+    control_slider_style(slider,label,tooltip);
+    gtk_range_set_round_digits(GTK_RANGE(slider),0);
+    for(unsigned i=0;i<count;i++)
+        gtk_scale_add_mark(GTK_SCALE(slider),i,GTK_POS_LEFT,NULL);
+    gtk_range_set_value(GTK_RANGE(slider),gtk_drop_down_get_selected(GTK_DROP_DOWN(choice)));
+    /* Weak object connections avoid stale callbacks on window destruction. */
+    g_signal_connect_object(slider,"value-changed",G_CALLBACK(slider_choice_changed),choice,0);
+    g_signal_connect_object(choice,"notify::selected",G_CALLBACK(choice_slider_changed),slider,0);
+    return slider;
+}
+
+/* The trigger slider shares the calibrated spin-button adjustment itself:
+ * probe/calibration updates, cursor drags, text entry and Autosetup are
+ * synchronized automatically, without a second trigger state or register path. */
+static GtkWidget *trigger_slider(GtkWidget *spin)
+{
+    GtkWidget *slider=gtk_scale_new(GTK_ORIENTATION_VERTICAL,
+                                   gtk_spin_button_get_adjustment(GTK_SPIN_BUTTON(spin)));
+    gtk_scale_set_digits(GTK_SCALE(slider),2);
+    control_slider_style(slider,"Trigger level (V)",
+                         "Raise or lower the analog trigger voltage; use the voltage entry for fine adjustment");
+    gtk_range_set_round_digits(GTK_RANGE(slider),2);
+    gtk_scale_add_mark(GTK_SCALE(slider),0,GTK_POS_LEFT,NULL);
+    return slider;
+}
+
+/* A slim slider column uses each section's already-existing height.
+ * Keep numerical controls in their original order on the other side. */
+static GtkWidget *control_section_slider(GtkWidget *panel,const char *title,
+                                         const char *color_class,GtkWidget *slider)
+{
+    GtkWidget *body=control_section(panel,title,color_class);
+    GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+    GtkWidget *controls=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
+    gtk_widget_set_hexpand(controls,TRUE);
+    gtk_box_append(GTK_BOX(body),row);
+    gtk_box_append(GTK_BOX(row),controls);
+    gtk_box_append(GTK_BOX(row),slider);
+    return controls;
+}
+
 static gboolean close_requested(GtkWindow *window, gpointer data)
 {
     (void)window;
@@ -1621,6 +1978,8 @@ static gboolean close_requested(GtkWindow *window, gpointer data)
     if (a->tick) {g_source_remove(a->tick); a->tick=0;}
     if (a->arrow_timer) {g_source_remove(a->arrow_timer);a->arrow_timer=0;}
     if (a->thread) {g_thread_join(a->thread); a->thread=NULL;}
+    a->auto_search=FALSE;
+    a->survey_token=0;
     a->window=NULL;
     return FALSE;
 }
@@ -1654,6 +2013,7 @@ static void activate(GtkApplication *application, gpointer data)
     if (a->window) {gtk_window_present(GTK_WINDOW(a->window)); return;}
     a->application=application;
     a->window=gtk_application_window_new(application);
+    gtk_window_set_icon_name(GTK_WINDOW(a->window),"org.mso19.Scope");
     gtk_window_set_title(GTK_WINDOW(a->window),"MSO-19 " MSO19_VERSION " — Mixed Signal Instrument");
     GtkSettings *theme=gtk_settings_get_default();
     if(theme) g_object_set(theme,"gtk-application-prefer-dark-theme",TRUE,NULL);
@@ -1737,6 +2097,7 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_widget_set_tooltip_text(a->vertical,"Display position only; does not change the hardware ADC range");
     gtk_box_append(GTK_BOX(controls),a->vertical);
     GtkWidget *zero=gtk_button_new_with_label("Zero");
+    a->zero=zero;
     gtk_box_append(GTK_BOX(controls),zero);
     a->range_hint=small_label("");
     gtk_widget_set_hexpand(a->range_hint,TRUE);
@@ -1932,6 +2293,7 @@ static void activate(GtkApplication *application, gpointer data)
     GtkWidget *first=NULL;
     for (int i=0;i<3;i++) {
         GtkWidget *b=gtk_toggle_button_new_with_label(names[i]);
+        a->view_buttons[i]=b;
         g_object_set_data(G_OBJECT(b),"view",GINT_TO_POINTER(i));
         if (first) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(b),GTK_TOGGLE_BUTTON(first));
         else first=b;
@@ -1941,6 +2303,11 @@ static void activate(GtkApplication *application, gpointer data)
     }
     GtkWidget *setup=gtk_button_new_with_label("Setup");
     gtk_box_append(GTK_BOX(toolbar),setup);
+    a->autosetup=gtk_button_new_with_label("Autosetup");
+    gtk_widget_set_tooltip_text(a->autosetup,"Find a periodic signal and automatically choose display and trigger settings");
+    gtk_widget_set_sensitive(a->autosetup,FALSE);
+    gtk_box_append(GTK_BOX(toolbar),a->autosetup);
+    g_signal_connect(a->autosetup,"clicked",G_CALLBACK(autosetup_clicked),a);
     /* Keep the existing controls at their usual height beside the larger badge. */
     for(GtkWidget *w=gtk_widget_get_first_child(toolbar);w;w=gtk_widget_get_next_sibling(w))
         gtk_widget_set_valign(w,GTK_ALIGN_CENTER);
@@ -1971,6 +2338,11 @@ static void activate(GtkApplication *application, gpointer data)
     {
         g_object_ref(zero);
         GtkWidget *panel=gtk_box_new(GTK_ORIENTATION_VERTICAL,9);
+        a->time_slider=stepped_slider(a->timebase,AUTOSETUP_TIMEBASE_COUNT,"Time/div",
+            "Up: longer time per division; down: shorter. Bottom detent: Full record. Standard settings select Auto sample rate.");
+        a->scale_slider=stepped_slider(a->scale,AUTOSETUP_SCALE_COUNT,"V/div",
+            "Up: more volts per division; down: greater display sensitivity");
+        a->trigger_slider=trigger_slider(a->trigger);
         GtkWidget *group=control_section(panel,"RUN / CURSORS","mso-acquisition");
         GtkWidget *go=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
         gtk_box_set_homogeneous(GTK_BOX(go),TRUE);
@@ -2029,8 +2401,13 @@ static void activate(GtkApplication *application, gpointer data)
             {NULL,NULL,NULL,a->range_hint},
         };
         for (guint i=0;i<G_N_ELEMENTS(items);i++) {
-            if (items[i].title)
-                group=control_section(panel,items[i].title,items[i].color_class);
+            if (items[i].title) {
+                GtkWidget *rail=items[i].w==a->timebase?a->time_slider:
+                                items[i].w==a->trigger_source?a->trigger_slider:
+                                items[i].w==a->scale?a->scale_slider:NULL;
+                group=rail?control_section_slider(panel,items[i].title,items[i].color_class,rail):
+                           control_section(panel,items[i].title,items[i].color_class);
+            }
             GtkWidget *w=items[i].w, *old=gtk_widget_get_parent(w);
             g_object_ref(w);
             gtk_box_remove(GTK_BOX(old),w);
