@@ -121,7 +121,7 @@ GtkWindow *scope_spi_new(GtkWindow *parent,scope_settings *settings,
     w->settings=settings; w->changed=changed; w->data=data;
     GtkWindow *win=GTK_WINDOW(gtk_window_new());
     g_object_set_data_full(G_OBJECT(win),"scope-spi",w,g_free);
-    gtk_window_set_title(win,"MSO-19 — SPI Decoder");
+    gtk_window_set_title(win,"MSO-19.2 — SPI Decoder");
     gtk_window_set_default_size(win,830,480);
     gtk_window_set_transient_for(win,parent);
     gtk_window_set_destroy_with_parent(win,TRUE);

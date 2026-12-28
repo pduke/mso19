@@ -1,0 +1,3 @@
+# Link Instruments MSO-19.2: allow the active local desktop session to open
+# this USB serial instrument. Normal serial-device group permissions remain.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="3195", ATTRS{idProduct}=="f190", TAG+="uaccess"

@@ -25,6 +25,7 @@ typedef struct {
     int probe, scale, edge, timebase, rate;
     int trigger_cv, center_cv, position, stabilize;
     int width, height, maximized;
+    int control_width; /* 0 = initial natural width, otherwise logical pixels. */
     int trigger_source, trigger_mode, trigger_pre;
     int coupling, view_mode, trigger_sample, dc_trigger_cv;
     int cursor_ax, cursor_bx, cursor_ay, cursor_by, cursor_pick;

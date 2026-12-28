@@ -141,7 +141,7 @@ GtkWindow *scope_i2c_new(GtkWindow *parent,scope_settings *settings,
     w->settings=settings;w->changed=changed;w->data=data;
     GtkWindow *win=GTK_WINDOW(gtk_window_new());
     g_object_set_data_full(G_OBJECT(win),"scope-i2c",w,g_free);
-    gtk_window_set_title(win,"MSO-19 — I²C Decoder");
+    gtk_window_set_title(win,"MSO-19.2 — I²C Decoder");
     gtk_window_set_default_size(win,940,500);
     gtk_window_set_transient_for(win,parent);
     gtk_window_set_destroy_with_parent(win,TRUE);

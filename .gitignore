@@ -34,3 +34,6 @@ mso19-vendor-main.c
 /tests/spi
 
 /tests/i2c
+
+# Native distribution packages
+/dist/

@@ -44,7 +44,7 @@ def launcher_text(binary, icon):
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=MSO-19 Linux Edition\n"
+        "Name=MSO-19.2 for Linux\n"
         "Comment=Mixed signal oscilloscope and logic analyzer\n"
         f"Exec={exec_value(binary)}\n"
         f"TryExec={desktop_value(binary)}\n"
@@ -99,7 +99,7 @@ def main():
     if not desktop:
         print("No separate desktop directory is configured; use the application menu.")
     else:
-        print("If your desktop asks, mark MSO-19 Linux Edition as trusted / Allow Launching.")
+        print("If your desktop asks, mark MSO-19.2 for Linux as trusted / Allow Launching.")
 
 
 if __name__ == "__main__":

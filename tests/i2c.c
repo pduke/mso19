@@ -168,7 +168,7 @@ int main(void)
     event(1,I2C_ADDRESS,0x42,0,I2C_TIMING,1);
     event(2,I2C_DATA,0x80,0,I2C_TIMING,1);
 
-    /* Reproduce the owner's complete RTC-style 19-byte transaction with
+    /* Reproduce a complete RTC-style 19-byte transaction with
      * only falling-edge data changes and ~5 samples per clock cycle.
      * Do not mark valid bits uncertain just because SDA begins setup
      * within the same sample interval as falling SCL. */

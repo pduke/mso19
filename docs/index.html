@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="MSO-19.2 for Linux — a native open-source oscilloscope and logic analyzer application for Link Instruments MSO-19.2 hardware. Download for Intel, AMD and Raspberry Pi.">
+  <meta name="theme-color" content="#10161c">
+  <title>MSO-19.2 for Linux</title>
+  <link rel="icon" type="image/png" href="assets/icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to main content</a>
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="index.html" aria-label="MSO-19.2 for Linux home">
+        <img src="assets/logo.png" alt="MSO-19.2 for Linux" width="768" height="240">
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#features">Features</a>
+        <a href="#install">Install</a>
+        <a href="#docs">Documentation</a>
+        <a class="source-link" href="https://github.com/pduke/mso19">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="intro">
+        <p class="eyebrow"><span class="status-dot"></span> Version 0.3.25 &nbsp;·&nbsp; MIT licensed</p>
+        <h1 id="hero-title">Your MSO-19.2<br> <span>Now on Linux.</span></h1>
+        <p class="lead">A native oscilloscope and logic analyzer for the Link Instruments MSO-19.2. Connect by USB and get back to your bench.</p>
+        <div class="download-links" aria-label="Download Debian packages">
+          <a class="download primary" href="https://github.com/pduke/mso19/releases/download/v0.3.25/mso19_0.3.25-1_amd64.deb">
+            <span>Download for Intel / AMD <small>64-bit · .deb</small></span><span class="download-mark" aria-hidden="true">↓</span>
+          </a>
+          <a class="download secondary" href="https://github.com/pduke/mso19/releases/download/v0.3.25/mso19_0.3.25-1_arm64.deb">
+            <span>Download for ARM64 <small>Raspberry Pi · .deb</small></span><span class="download-mark" aria-hidden="true">↓</span>
+          </a>
+        </div>
+        <p class="hint">Tested on Debian 12 (AMD64) and Debian 13 (Raspberry Pi 4, ARM64). <a href="#install">Installation help</a></p>
+      </div>
+      <figure class="hero-figure">
+        <a href="assets/scope.webp" aria-label="Open full-size mixed-signal display screenshot">
+          <img class="scope-shot" src="assets/scope.webp" alt="MSO-19 for Linux displaying a triangular analog waveform and synchronized digital signals, with cursors, measurements and trigger controls." width="1920" height="1048">
+        </a>
+        <figcaption>Live mixed-signal acquisition <a href="assets/scope.webp">View full size <span aria-hidden="true">↗</span></a></figcaption>
+      </figure>
+    </section>
+
+    <section class="feature-section" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <h2 id="features-title">Instrument features</h2>
+        <div class="features">
+          <article>
+            <div class="feature-symbol analog" aria-hidden="true">∿</div>
+            <h3>Oscilloscope</h3>
+            <p>Calibrated voltage display, adjustable time and voltage divisions, A/B cursors, signal measurements and Autosetup.</p>
+          </article>
+          <article>
+            <div class="feature-symbol digital" aria-hidden="true">⌗</div>
+            <h3>Logic analyzer</h3>
+            <p>Eight synchronized digital inputs, pattern triggering, SPI and I²C decoding. View analog and digital signals together or separately.</p>
+          </article>
+          <article>
+            <div class="feature-symbol native" aria-hidden="true">&gt;_</div>
+            <h3>Native Linux</h3>
+            <p>GTK4 desktop application, dark theme, saved settings and command-line capture tools. No Wine or Windows required.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap install-section" id="install" aria-labelledby="install-title">
+      <div class="install-copy">
+        <h2 id="install-title">Install and connect</h2>
+        <p>Download the package for your processor, then open it with your software installer or use the terminal from your download directory.</p>
+        <p>Launch <strong>MSO-19.2 for Linux</strong> from the application menu. Reconnect the instrument, select the USB device and press <strong>Run</strong>.</p>
+        <p class="hint">If USB access is denied, see the <a href="https://github.com/pduke/mso19/blob/main/docs/USER-GUIDE.md">user guide</a> for serial-port permissions.</p>
+      </div>
+      <div class="commands">
+        <div class="command">
+          <h3>Intel / AMD 64-bit</h3>
+          <pre><code>sudo apt install ./mso19_0.3.25-1_amd64.deb</code></pre>
+        </div>
+        <div class="command">
+          <h3>ARM64 / Raspberry Pi</h3>
+          <pre><code>sudo apt install ./mso19_0.3.25-1_arm64.deb</code></pre>
+        </div>
+        <a class="plain-link" href="https://github.com/pduke/mso19#build-from-source">Prefer to compile from source? <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+
+    <section class="decoder-section">
+      <div class="wrap decoder-layout">
+        <div>
+          <h2>SPI and I²C decoding</h2>
+          <p>Capture a transfer and inspect SPI words or I²C addresses, reads, writes and acknowledgments alongside the digital waveform.</p>
+          <a class="plain-link" href="https://github.com/pduke/mso19/blob/main/docs/USER-GUIDE.md">Explore the user guide <span aria-hidden="true">→</span></a>
+        </div>
+        <figure>
+          <a href="assets/i2c.webp" aria-label="Open full-size I²C decoder screenshot">
+            <img class="scope-shot" src="assets/i2c.webp" alt="I²C decoder displaying a captured transaction with START, repeated START, hexadecimal addresses, read and write operations and ACK status." width="1920" height="1080" loading="lazy">
+          </a>
+          <figcaption>I²C transaction decoding <a href="assets/i2c.webp">View full size <span aria-hidden="true">↗</span></a></figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="wrap doc-section" id="docs" aria-labelledby="docs-title">
+      <h2 id="docs-title">Documentation and source</h2>
+      <div class="doc-links">
+        <a href="https://github.com/pduke/mso19/blob/main/docs/USER-GUIDE.md"><strong>User guide</strong><span>Controls, captures and decoding <b aria-hidden="true">↗</b></span></a>
+        <a href="https://github.com/pduke/mso19/blob/main/docs/protocol.md"><strong>Protocol reference</strong><span>Instrument communications <b aria-hidden="true">↗</b></span></a>
+        <a href="https://github.com/pduke/mso19"><strong>Source code</strong><span>Build instructions and C library <b aria-hidden="true">↗</b></span></a>
+      </div>
+      <p class="compatibility"><strong>Hardware compatibility:</strong> verified with the Link Instruments MSO-19.2 (model 6, revision 0). Original MSO-19, MSO-19.3 and other hardware revisions have not been verified.</p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <div>
+        <p><strong>MSO-19.2 for Linux</strong> · © 2026 Paul Duke · <a href="https://github.com/pduke/mso19/blob/main/LICENSE">MIT License</a></p>
+        <p>Independent software. Link Instruments and MSO-19.2 identify the supported hardware; this is not an official vendor application.</p>
+      </div>
+      <a href="https://github.com/pduke/mso19/issues">Report an issue <span aria-hidden="true">↗</span></a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -252,7 +252,7 @@ GtkWindow *scope_setup_new(GtkWindow *parent,scope_settings *s,const char *devic
     GtkWindow *win=GTK_WINDOW(gtk_window_new());
     Setup *x=g_new0(Setup,1); x->s=s; x->changed=changed; x->data=data; x->window=win;
     g_object_set_data_full(G_OBJECT(win),"scope-setup",x,g_free);
-    gtk_window_set_title(win,"MSO-19 — Setup");
+    gtk_window_set_title(win,"MSO-19.2 — Setup");
     gtk_window_set_transient_for(win,parent);
     gtk_window_set_destroy_with_parent(win,TRUE);
     gtk_window_set_default_size(win,720,600);
@@ -269,7 +269,7 @@ GtkWindow *scope_setup_new(GtkWindow *parent,scope_settings *s,const char *devic
     measurement_page(x,page(book,"Measurements"));
     misc_page(x,page(book,"Miscellaneous"));
     GtkWidget *about=page(book,"About");
-    GtkWidget *title=label("MSO-19 for Linux " MSO19_VERSION);
+    GtkWidget *title=label("MSO-19.2 for Linux " MSO19_VERSION);
     gtk_widget_add_css_class(title,"title-1"); gtk_box_append(GTK_BOX(about),title);
     note(about,"Native GTK4 mixed-signal instrument\nCopyright © 2026 Paul Duke • MIT License\nIndependent project; not an official Link Instruments application.");
     note(about,device_info);

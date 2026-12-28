@@ -1,35 +1,38 @@
 # MSO-19.2 for Linux
 
-A standalone native Linux application for the Link Instruments MSO-19.2 mixed-signal oscilloscope and logic analyzer. Written in C with a GTK4 desktop interface, a native instrument library and a diagnostic command-line tool. No Windows, Wine, Sigrok or JAC runtime is required.
+Native Linux software for the Link Instruments MSO-19.2 mixed-signal oscilloscope and logic analyzer, with a GTK4 desktop application, C instrument library and command-line utility.
 
-**Current version: 0.3.23 (SPI and I²C bench-tested development checkpoint).**
+**Version: 0.3.25 · License: MIT**
 
 ## Supported hardware
 
-This project targets the **MSO-19.2**. Physical testing has been performed on model 6, revision 0, USB ID `3195:f190`. The original MSO-19, MSO-19.3 and other hardware revisions have not been tested and are not claimed as supported. The repository and application retain the existing MSO-19 Linux Edition name.
-
-The developer's MSO-19.2 (USB ID `3195:f190`, model 6, revision 0) has been used for physical testing on Debian 12. The v0.3.7 GUI has been built and used at the bench. The v0.3.8 Setup dialog was observed running by the owner; v0.3.9 was observed running; v0.3.10 was observed with a full-width trace on the owner’s instrument; v0.3.11 improved sidebar readability; v0.3.12 muted-sidebar appearance was observed and approved by the owner; v0.3.14 was observed with the owner-approved MSO-19 Linux Edition badge; v0.3.15 desktop launcher was approved by the owner; v0.3.16 Autosetup was observed at the bench; v0.3.17 corrected analog display centering (confirmed by owner); v0.3.18 adds three native vertical sliders, which the owner confirmed working. In v0.3.21, Single captures and SPI mode 0 decoding were demonstrated on the owner’s instrument: MOSI and MISO both 0x76 with eight clock pulses; D3 active-low CS framing was confirmed by the owner. In v0.3.22 the owner captured a complete I²C mode register read at 7-bit address 0x68: write register 0x00, repeated START, read 16 bytes, final NACK and STOP; timing warnings were conservative. The owner confirmed the improved I²C decoder in v0.3.23 working at the bench. Other protocol configurations, hardware revisions, and slower clock settings still require bench verification.
+Tested on Debian 12 with an MSO-19.2, model 6/revision 0 (USB ID `3195:f190`). The original MSO-19, MSO-19.3 and other hardware revisions are unverified. This is independent software, not an official vendor application.
 
 ## Features
 
-- One analog and eight simultaneous digital channels, with three display modes: MSO, Scope and Digital.
-- Calibrated voltage display, selectable physical probe attenuation and adjustable voltage scale and view center.
-- Analog edge and eight-bit digital pattern triggering; Auto, true hardware-trigger wait in Normal/Single (Single observed at bench; further Normal validation pending); live source, pattern and edge changes (bench-test candidate).
-- Automatic and manual sample-rate selection; ten horizontal divisions and record pan.
-- Native vertical Time/div, V/div and trigger-voltage sliders alongside precise numerical controls.
-- Six interactive A/B/T time and voltage cursors, fine adjustment, analog mean/min/max/Vpp/frequency/period/duty measurements.
-- Dark GTK theme, compact high-contrast color-coded control panel, scrollable fixed-width readouts, and automatic local settings persistence.
-- Autosetup: bounded periodic-signal search, fresh-record verification and automatic display/trigger settings; Cancel or no suitable signal retains the previous settings.
-- Six-tab Setup window with appearance, logic display, cursors, selectable measurements, horizontal readout preferences and About.
-- Live SPI software decoder window with selectable wires, modes 0–3, 1–32-bit words, bit order and CS polarity; flags unknown alignment, partial words and observed timing risks. Hardware SPI triggers are not implemented.
-- Live I²C software decoder window with selectable SCL/SDA, START, repeated START, STOP, 7-bit addresses, direction, data and ACK/NACK. Unknown framing, truncation and observed timing risks are explicit; 10-bit address prefixes are shown raw, not fully interpreted. Hardware I²C triggers are not implemented.
-- Native C library, CLI and synthetic/serial-simulator tests.
+- One analog input and eight synchronized logic inputs; MSO, Scope and Digital views.
+- Calibrated voltage display, 1×/10× probe selection, AC/DC selection, adjustable scale and position.
+- Analog edge and digital pattern triggers; Auto, Normal and Single acquisition, adjustable pre-trigger position.
+- Automatic/manual sample rates, timebase through 1 s/div, full-record display and pan.
+- Draggable A/B/T cursors, analog measurements, configurable colors, channel names and logic annotations.
+- Autosetup, live SPI and I²C software decoders, dark GTK interface, resizable controls and saved preferences.
+- Native C library, CLI capture/statistics and automated tests.
 
-The current hardware capture has 1024 simultaneous sample records. The 500 kS/s clock has been checked on the test instrument; alternate rates are nominal or provisional. Slow mode and AC coupling are implemented but not yet fully verified. Time/div automatically selects a compatible clock through 1 s/div. Manual rates that cannot cover the selected timebase switch to Full record. The 2 s/div partial-record option has been removed until a trustworthy slower clock is verified.
+## Install
 
-## Build and run
+The Debian package includes the GUI, command-line utility, application-menu entry, icon and documentation. Open the downloaded `.deb` using your software installer or, from the download directory on an AMD64 Debian 12 system:
 
-On Debian 12, install the build prerequisites:
+```sh
+sudo apt install ./mso19_0.3.25-1_amd64.deb
+```
+
+Launch **MSO-19.2 for Linux** from the application menu or run `mso19`. Reconnect the instrument after installation. The package includes a device-specific udev rule for an active local desktop session. If serial access still fails, see the permissions instructions below. To uninstall: `sudo apt remove mso19`. Personal settings are retained.
+
+If upgrading from a source-tree desktop launcher, first run `make desktop-remove` in that source directory so the old per-user launcher does not override the installed one. The package itself does not manage personal desktop shortcuts or change user groups.
+
+## Build from source
+
+On Debian or a compatible distribution, install the prerequisites and build from the project root:
 
 ```sh
 sudo apt install build-essential pkg-config libgtk-4-dev python3
@@ -37,62 +40,67 @@ make
 ./mso19
 ```
 
-`make` builds the library and CLI, and the GUI when GTK4 development files are detected. To explicitly build the desktop application, run `make gui`. The executables are in the project root; no installation or root privileges are needed to launch them.
+Use `make gui` to build the GTK4 application explicitly. The normal build also produces `libmso19.a` and `mso19ctl`.
 
-### Desktop launcher
+For an application-menu and desktop shortcut, run `make desktop` **without sudo**. It launches the executable from the project directory. Some desktops require **Allow Launching**. Use `make desktop-remove` to remove the shortcuts and installed icon without deleting saved settings.
 
-From the project root, run `make desktop` as your normal user (no sudo).
-The launcher uses the project executable in place, so later builds automatically
-appear when launching MSO-19 Linux Edition from your desktop or application menu.
-Some desktops require **Allow Launching** on a newly installed desktop shortcut.
-If the desktop does not support shortcut icons, use the application menu.
-Run `make desktop-remove` to remove the shortcuts and installed icon; the source,
-build and saved preferences are not removed.
+Connect the instrument by USB, close other applications accessing it, select the device in the GUI and press **Run**. Match the software probe factor to the physical probe and use a known safe signal.
 
-Connect the instrument using USB, initially with signal leads disconnected. Close other applications accessing the instrument. Select the detected device in the GUI and start acquisition with **Run**. See the [user guide](docs/USER-GUIDE.md) for probe settings, triggering and measurements.
+If the port cannot be opened, check `ls -l /dev/ttyUSB*` and `id`. On Debian, membership of the `dialout` group normally permits serial access. If needed, run `sudo usermod -aG dialout "$USER"`, then log out and back in.
 
-If the serial device cannot be opened, check permissions with `id` and `ls -l /dev/ttyUSB*`. On Debian, membership of the `dialout` group normally permits non-root serial access; log out and back in after an administrator adds your user to that group.
+### Build a Debian package
 
-## Command-line tool
+Run on the intended Debian release and architecture (AMD64 or ARM64):
+
+```sh
+sudo apt install dpkg-dev
+make clean
+make dist
+```
+
+The package appears in `dist/`, with version and native architecture in its filename. Dependencies are calculated from the compiled executables. No root privileges are needed to build it. ARM64 packages can also be cross-built on AMD64; hardware verification is required.
+
+For cross-building on AMD64 with an initialized ARM64 Debian sysroot:
+
+```sh
+make dist-arm64
+# Or build both packages:
+make dist-all
+```
+
+The default sysroot is `~/Toolchains/arm64-bookworm` (override with `ARM64_SYSROOT`). It must include GTK4 development files, the target Debian package database and `dpkg-shlibdeps`, with ARM64 execution through QEMU/binfmt configured. The host needs `aarch64-linux-gnu-gcc`, its binutils and the normal build tools. Cross-compilation is isolated from the native build; dependency resolution and CLI verification use the target sysroot through sudo/chroot. The package appears in `dist/` with the `_arm64.deb` suffix.
+
+## Command line and tests
+
+Close the GUI before using the CLI on the same device. If installed from a package, use `mso19ctl` without the `./` prefix. `make test` is for source builds.
 
 ```sh
 ./mso19ctl --help
 ./mso19ctl list
 ./mso19ctl info
-./mso19ctl status
-```
-
-The CLI also supports raw captures and persistent capture statistics. The user guide explains these commands and their limitations.
-
-## Tests
-
-```sh
+./mso19ctl capture > capture.csv
 make test
 ```
 
-Tests cover the core library, waveform calculations, settings and serial protocol using a simulated instrument. They do not replace physical calibration, GUI checks or hardware testing.
+The application records 1024 simultaneous samples. The 500 kS/s clock has been independently measured; other rates remain estimates, especially the experimental slow clocks. AC coupling, all trigger configurations and extended decoder modes require further physical validation.
+
+Software V/div and View center do not change the hardware acquisition range. Hardware vertical offset, trigger holdoff, analog pulse-width and serial-protocol triggers, full 10-bit I²C address interpretation, waveform zoom beyond the current viewport/pan, pattern/function generator, FFT, TDR, digital state list and probe calibration are not implemented. GUI waveform file import/export, printing and reference memory are also not provided; the CLI can export raw CSV.
 
 ## Documentation
 
 | Document | Purpose |
 |---|---|
-| [User guide](docs/USER-GUIDE.md) | Operating the oscilloscope and logic analyzer |
-| [Protocol reference](docs/protocol.md) | Communications, capture format, registers and bench measurements |
-| [Testing](docs/TESTING.md) | Host and physical verification checklist |
-| [Roadmap](docs/ROADMAP.md) | Approved remaining work and deferred features |
-| [Changelog](CHANGELOG.md) | Version history |
-| [Development archive](docs/archive/DEVELOPMENT-NOTES-through-0.3.7.md) | Consolidated historical notes and approved requirements |
-| [PIC test generator](testgen/pic16f18446/README.md) | Optional standalone test-signal firmware |
+| [User guide](docs/USER-GUIDE.md) | Controls, acquisition, measurements, decoding and troubleshooting |
+| [Protocol reference](docs/protocol.md) | USB communication, calibration, registers and clock table |
+| [C API](lib/mso19.h) | Public instrument-library interface |
 
-## Repository layout
+## Source layout
 
-- `lib/`: native C instrument API and static library.
-- `cli/`: command-line diagnostics and capture utility.
-- `gui/`: GTK4 application, waveform calculations and settings.
-- `tests/`: synthetic and pseudo-terminal integration tests.
-- `testgen/`: optional PIC test-signal firmware.
-- `docs/`: project documentation.
+- `lib/`: instrument library; `cli/`: command-line utility.
+- `gui/`: GTK4 interface, waveforms, decoders and settings.
+- `tests/`: synthetic and serial-simulator tests.
+- `scripts/`, `packaging/`: desktop launcher and Debian package build.
 
-## License and attribution
+## License
 
-Released under the [MIT License](LICENSE). Copyright (c) 2026 Paul Duke. The program is independently implemented from instrument protocol documentation and bench research; see the [protocol reference](docs/protocol.md) for technical sources. Link Instruments and MSO-19.2 identify the supported hardware; this is an independent Linux project, not an official vendor application.
+[MIT License](LICENSE). Copyright © 2026 Paul Duke. Independently implemented from protocol documentation and physical testing. Link Instruments and MSO-19.2 identify the supported hardware.

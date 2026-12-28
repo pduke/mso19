@@ -40,6 +40,7 @@ typedef struct {
     GtkApplication *application;
     GtkWindow *setup_window, *spi_window, *i2c_window;
     GtkWidget *window, *device, *probe, *scale, *run, *stop, *scan, *save;
+    GtkPaned *body_split;
     GtkWidget *coupling, *cursor_readout, *cursor_pick;
     GtkWidget *autosetup, *zero, *view_buttons[3];
     GtkWidget *time_slider, *scale_slider, *trigger_slider;
@@ -276,6 +277,10 @@ static gboolean save_settings_now(gpointer data)
     s->cursor_bx=(int)(a->cursor[1]*10000+0.5);
     s->cursor_ay=(int)(a->voltage_cursor[0]*10000+0.5);
     s->cursor_by=(int)(a->voltage_cursor[1]*10000+0.5);
+    if (a->body_split && gtk_widget_get_width(GTK_WIDGET(a->body_split))>0) {
+        int split=gtk_paned_get_position(a->body_split);
+        if (split>=190 && split<=10000) s->control_width=split;
+    }
     s->maximized=gtk_window_is_maximized(GTK_WINDOW(a->window));
     int w=0,h=0;
     if (s->maximized) gtk_window_get_default_size(GTK_WINDOW(a->window),&w,&h);
@@ -292,6 +297,14 @@ static void queue_settings_save(App *a)
     if (a->restoring || a->scanning || !a->settings_path) return;
     if (a->settings_timer) g_source_remove(a->settings_timer);
     a->settings_timer=g_timeout_add(350,save_settings_now,a);
+}
+
+/* Native GtkPaned notifications cover mouse and keyboard moves. The normal
+ * debounced preferences write keeps dragging independent of acquisition. */
+static void control_width_changed(GObject *object,GParamSpec *pspec,gpointer data)
+{
+    (void)pspec;
+    if (gtk_widget_get_mapped(GTK_WIDGET(object))) queue_settings_save(data);
 }
 
 static void remember_device(App *a)
@@ -645,7 +658,7 @@ static void rescan(GtkButton *button, gpointer data)
                    a->devices[i].serial_number);
         gtk_string_list_append(model, b);
     }
-    if (!a->device_count) gtk_string_list_append(model, "No MSO-19 found");
+    if (!a->device_count) gtk_string_list_append(model, "No MSO-19.2 found");
     guint selected=0;
     for (unsigned i=0;i<a->device_count;i++)
         if (a->settings.serial[0] && !strcmp(a->settings.serial,a->devices[i].usb_serial)) {
@@ -660,7 +673,7 @@ static void rescan(GtkButton *button, gpointer data)
     device_or_probe_changed(NULL,NULL,a);
     set_label(a->status, n < 0 ? "Discovery failed" :
                        a->device_count ? "Ready — select Run" :
-                       "Connect the MSO-19 and select Scan");
+                       "Connect the MSO-19.2 and select Scan");
 }
 
 static void autosetup_finish(App *a,const Frame *verified,const char *reason,gboolean stop);
@@ -1804,7 +1817,7 @@ static void save_clicked(GtkButton *button, gpointer data)
     g_string_free(csv,TRUE);
 }
 
-/* Owner-supplied MSO-19 badge, embedded in the executable as a resource.
+/* Instrument badge, embedded in the executable as a resource.
  * The 4x source resolution keeps it crisp on high-DPI displays. */
 static void draw_instrument_logo(GtkDrawingArea *area,cairo_t *cr,
                                  int width,int height,gpointer data)
@@ -1831,14 +1844,14 @@ static GtkWidget *instrument_logo(void)
     if(!image) {
         g_warning("Logo resource: %s",error?error->message:"unknown error");
         g_clear_error(&error);
-        return gtk_label_new("MSO-19");
+        return gtk_label_new("MSO-19.2 for Linux");
     }
     GtkWidget *logo=gtk_drawing_area_new();
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(logo),192);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(logo),60);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(logo),draw_instrument_logo,image,g_object_unref);
     gtk_widget_set_valign(logo,GTK_ALIGN_CENTER);
-    gtk_widget_set_tooltip_text(logo,"MSO-19 for Linux — mixed-signal instrument");
+    gtk_widget_set_tooltip_text(logo,"MSO-19.2 for Linux — independent mixed-signal instrument software");
     return logo;
 }
 
@@ -1878,7 +1891,13 @@ static void install_control_panel_style(GtkWidget *window)
         ".mso-trigger scale.mso-control-slider highlight { background-color: #ad9064; }"
         ".mso-vertical scale.mso-control-slider highlight { background-color: #709c83; }"
         "scale.mso-control-slider:disabled slider { background-color: #555c63; border-color: #707981; }"
-        "scale.mso-control-slider:disabled highlight { background-color: #50565d; }";
+        "scale.mso-control-slider:disabled highlight { background-color: #50565d; }"
+        "paned.mso-control-split > separator {"
+        " min-width: 9px; background-image: none; background-color: #4c565f;"
+        " border-radius: 3px; }"
+        "paned.mso-control-split > separator:hover,"
+        "paned.mso-control-split > separator:active,"
+        "paned.mso-control-split > separator:focus { background-color: #8798a7; }";
     GtkCssProvider *provider=gtk_css_provider_new();
     gtk_css_provider_load_from_data(provider,css,-1);
     gtk_style_context_add_provider_for_display(gtk_widget_get_display(window),
@@ -2008,6 +2027,7 @@ static gboolean close_requested(GtkWindow *window, gpointer data)
     if (a->thread) {g_thread_join(a->thread); a->thread=NULL;}
     a->auto_search=FALSE;
     a->survey_token=0;
+    a->body_split=NULL;
     a->window=NULL;
     return FALSE;
 }
@@ -2070,7 +2090,7 @@ static void activate(GtkApplication *application, gpointer data)
     a->application=application;
     a->window=gtk_application_window_new(application);
     gtk_window_set_icon_name(GTK_WINDOW(a->window),"org.mso19.Scope");
-    gtk_window_set_title(GTK_WINDOW(a->window),"MSO-19 " MSO19_VERSION " — Mixed Signal Instrument");
+    gtk_window_set_title(GTK_WINDOW(a->window),"MSO-19.2 for Linux " MSO19_VERSION " — Mixed Signal Instrument");
     GtkSettings *theme=gtk_settings_get_default();
     if(theme) g_object_set(theme,"gtk-application-prefer-dark-theme",TRUE,NULL);
     install_control_panel_style(a->window);
@@ -2098,7 +2118,7 @@ static void activate(GtkApplication *application, gpointer data)
     GtkWidget *toolbar=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
     gtk_box_append(GTK_BOX(outer),toolbar);
     gtk_box_append(GTK_BOX(toolbar),instrument_logo());
-    const char *initial[]={"No MSO-19 found",NULL};
+    const char *initial[]={"No MSO-19.2 found",NULL};
     a->device=gtk_drop_down_new_from_strings(initial);
     gtk_widget_set_hexpand(a->device,TRUE);
     gtk_box_append(GTK_BOX(toolbar),a->device);
@@ -2116,18 +2136,32 @@ static void activate(GtkApplication *application, gpointer data)
     gtk_widget_set_sensitive(a->save,FALSE);
 
     GtkWidget *advanced=gtk_expander_new("Probe / offset / digital");
-    GtkWidget *body=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    GtkWidget *body=gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    a->body_split=GTK_PANED(body);
+    gtk_widget_add_css_class(body,"mso-control-split");
+    gtk_paned_set_wide_handle(a->body_split,TRUE);
     GtkWidget *left=gtk_box_new(GTK_ORIENTATION_VERTICAL,10);
     GtkWidget *view_area=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
     GtkWidget *scroller=gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller),GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+    /* At intentionally narrow widths keep all controls accessible rather than
+     * clipping their text. The horizontal overlay appears only when needed. */
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller),GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(scroller),TRUE);
     gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroller),TRUE);
+    gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroller),190);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller),left);
-    /* Sliders inside want to expand; keep the column narrow anyway. */
     gtk_widget_set_hexpand(scroller,FALSE);
     gtk_widget_set_size_request(left,190,-1);
-    gtk_box_append(GTK_BOX(body),scroller);
-    gtk_box_append(GTK_BOX(body),view_area);
+    /* Keep the last control clear of an active horizontal overlay thumb. */
+    gtk_widget_set_margin_bottom(left,14);
+    gtk_paned_set_start_child(a->body_split,scroller);
+    gtk_paned_set_end_child(a->body_split,view_area);
+    /* Keep the chosen sidebar width on ordinary window resizes. Enforce
+     * both children's minimum sizes, especially the existing plot minimum. */
+    gtk_paned_set_resize_start_child(a->body_split,FALSE);
+    gtk_paned_set_resize_end_child(a->body_split,TRUE);
+    gtk_paned_set_shrink_start_child(a->body_split,FALSE);
+    gtk_paned_set_shrink_end_child(a->body_split,FALSE);
     gtk_widget_set_hexpand(view_area,TRUE);
     gtk_widget_set_vexpand(body,TRUE);
     GtkWidget *advanced_box=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
@@ -2512,6 +2546,13 @@ static void activate(GtkApplication *application, gpointer data)
     refresh_time_controls(a);
     g_atomic_int_set(&a->requested_mode,a->settings.trigger_mode);
     request_trigger(a);
+    /* Measure after regrouping and restoring the controls, using their
+     * natural width unless a previous divider position is available. */
+    int control_min=0,control_natural=0;
+    gtk_widget_measure(scroller,GTK_ORIENTATION_HORIZONTAL,-1,&control_min,&control_natural,NULL,NULL);
+    gtk_paned_set_position(a->body_split,MAX(control_min,a->settings.control_width?
+                           a->settings.control_width:control_natural));
+    g_signal_connect(a->body_split,"notify::position",G_CALLBACK(control_width_changed),a);
     a->restoring=FALSE;
     refresh_metrics(a);
     refresh_cursor_readout(a);
@@ -2522,7 +2563,7 @@ static void activate(GtkApplication *application, gpointer data)
 int main(int argc, char **argv)
 {
     App a={0};
-    g_printerr("MSO-19 %s, GTK %u.%u.%u\n",MSO19_VERSION,
+    g_printerr("MSO-19.2 for Linux %s, GTK %u.%u.%u\n",MSO19_VERSION,
                gtk_get_major_version(),gtk_get_minor_version(),gtk_get_micro_version());
     g_mutex_init(&a.mutex);
     GtkApplication *app=gtk_application_new("org.mso19.Scope",G_APPLICATION_DEFAULT_FLAGS);

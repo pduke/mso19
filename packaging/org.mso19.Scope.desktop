@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MSO-19.2 for Linux
+Comment=Mixed-signal oscilloscope and logic analyzer
+Exec=mso19
+TryExec=mso19
+Icon=org.mso19.Scope
+Terminal=false
+StartupNotify=true
+Categories=Science;Electronics;
+Keywords=Oscilloscope;Logic analyzer;MSO-19;
